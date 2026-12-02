@@ -1,0 +1,6 @@
+{
+  "name": "LedgerCart",
+  "description": "Smart supermarket and retail billing software with real-time multi-branch inventory management, digital receipts, offline sync, MFA security, and CSV/PDF accounting reports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
