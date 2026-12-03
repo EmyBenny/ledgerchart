@@ -9,7 +9,41 @@ import {
   persistentMultipleTabManager,
   type Firestore,
 } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+interface FirebaseAppletConfig {
+  projectId: string;
+  appId: string;
+  apiKey: string;
+  authDomain: string;
+  firestoreDatabaseId: string;
+  storageBucket: string;
+  messagingSenderId: string;
+  measurementId?: string;
+  oAuthClientId?: string;
+  recaptchaSiteKey?: string;
+}
+
+const configModules = import.meta.glob<{ default?: FirebaseAppletConfig } & FirebaseAppletConfig>(
+  '../../firebase-applet-config.json',
+  { eager: true }
+);
+const fileConfigModule = configModules['../../firebase-applet-config.json'];
+const fileConfig: Partial<FirebaseAppletConfig> =
+  fileConfigModule?.default ?? fileConfigModule ?? {};
+
+export const firebaseConfig: FirebaseAppletConfig = {
+  projectId: fileConfig.projectId || import.meta.env.VITE_FIREBASE_PROJECT_ID || '',
+  appId: fileConfig.appId || import.meta.env.VITE_FIREBASE_APP_ID || '',
+  apiKey: fileConfig.apiKey || import.meta.env.VITE_FIREBASE_API_KEY || '',
+  authDomain: fileConfig.authDomain || import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',
+  firestoreDatabaseId:
+    fileConfig.firestoreDatabaseId || import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || '(default)',
+  storageBucket: fileConfig.storageBucket || import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || '',
+  messagingSenderId:
+    fileConfig.messagingSenderId || import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
+  measurementId: fileConfig.measurementId || '',
+  oAuthClientId: fileConfig.oAuthClientId || '',
+  recaptchaSiteKey: fileConfig.recaptchaSiteKey || '',
+};
 
 const app = initializeApp(firebaseConfig);
 

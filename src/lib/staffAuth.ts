@@ -7,7 +7,7 @@ import {
   signOut,
   updateProfile,
 } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { firebaseConfig } from './firebase';
 
 export function normalizeStaffEmail(email: string): string {
   return email.trim().toLowerCase();

@@ -64,12 +64,18 @@ export const POSBillingView: React.FC<POSBillingViewProps> = ({
     return activeBranches[0] || branches[0];
   }, [activeBranchId, activeBranches, branches]);
 
-  const branchProducts = useMemo(
+  const allBranchProducts = useMemo(
     () =>
       products.filter(
         (p) => p.isActive && (!registerBranch || p.branchId === registerBranch.id)
       ),
     [products, registerBranch]
+  );
+
+  // Physical store POS only displays items currently in stock
+  const branchProducts = useMemo(
+    () => allBranchProducts.filter((p) => p.stockQty > 0),
+    [allBranchProducts]
   );
 
   const categories = useMemo(() => {
@@ -106,15 +112,16 @@ export const POSBillingView: React.FC<POSBillingViewProps> = ({
     });
   }, [branchProducts, searchQuery, selectedCategory]);
 
-  // Keep cart product references synced with live stock levels
+  // Keep cart product references synced with live in-stock inventory (drop sold-out or deleted items)
   const liveCart = useMemo(() => {
     const prodMap = new Map(branchProducts.map((p) => [p.id, p]));
     return cart
       .map((item) => {
-        const live = prodMap.get(item.product.id) || item.product;
-        return { product: live, quantity: Math.min(item.quantity, Math.max(0, live.stockQty)) };
+        const live = prodMap.get(item.product.id);
+        if (!live || live.stockQty <= 0) return null;
+        return { product: live, quantity: Math.min(item.quantity, live.stockQty) };
       })
-      .filter((item) => item.quantity > 0);
+      .filter((item): item is { product: Product; quantity: number } => Boolean(item && item.quantity > 0));
   }, [cart, branchProducts]);
 
   const subtotal = useMemo(
@@ -327,13 +334,17 @@ export const POSBillingView: React.FC<POSBillingViewProps> = ({
             </div>
             <div className="space-y-1">
               <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                No products in {registerBranch.name} yet
+                {allBranchProducts.length > 0
+                  ? `All items in ${registerBranch.name} are sold out`
+                  : `No products in ${registerBranch.name} yet`}
               </h3>
               <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                Add items in the Inventory tab or load a starter supermarket catalog to start billing right away.
+                {allBranchProducts.length > 0
+                  ? 'Sold-out items are automatically removed from the POS shelf and Online Store. Restock them in Inventory & Goods In or Admin Portal to bring them back.'
+                  : 'Add items in the Inventory tab or Admin Portal to start billing right away — every stocked item also syncs to the Online Store.'}
               </p>
             </div>
-            {(role === 'owner' || role === 'manager') && (
+            {allBranchProducts.length === 0 && (role === 'owner' || role === 'manager') && (
               <button
                 type="button"
                 disabled={seeding}

@@ -2,8 +2,11 @@ import type { Timestamp } from 'firebase/firestore';
 
 export type UserRole = 'owner' | 'manager' | 'cashier';
 
+export type AppPortal = 'store' | 'ledgercart' | 'admin';
+
 export type NavTab =
   | 'pos'
+  | 'storefront'
   | 'inventory'
   | 'movements'
   | 'analytics'
@@ -235,6 +238,100 @@ export interface LowStockAlert {
   reorderLevel: number;
   severity: 'low' | 'critical';
   acknowledged: boolean;
+  createdAt?: Timestamp | unknown;
+  updatedAt?: Timestamp | unknown;
+}
+
+export interface StorefrontPickupBranch {
+  id: string;
+  name: string;
+  code: string;
+  address: string;
+  phone: string;
+}
+
+export interface StorefrontConfig {
+  id: string;
+  storeId: string;
+  ownerId: string;
+  memberUids: string[];
+  storeName: string;
+  tagline: string;
+  heroHeadline: string;
+  heroSubtitle: string;
+  currency: string;
+  taxRate: number;
+  deliveryFee: number;
+  freeDeliveryThreshold: number;
+  pickupEnabled: boolean;
+  deliveryEnabled: boolean;
+  bankTransferInstructions: string;
+  featuredBranchId: string;
+  isPublished: boolean;
+  pickupBranches: StorefrontPickupBranch[];
+  createdAt?: Timestamp | unknown;
+  updatedAt?: Timestamp | unknown;
+}
+
+export interface StorefrontProduct {
+  id: string;
+  storeId: string;
+  branchId: string;
+  branchName: string;
+  ownerId: string;
+  sku: string;
+  name: string;
+  category: string;
+  unit: string;
+  sellingPrice: number;
+  stockQty: number;
+  description: string;
+  imageUrl: string;
+  featured: boolean;
+  isActive: boolean;
+  createdAt?: Timestamp | unknown;
+  updatedAt?: Timestamp | unknown;
+}
+
+export type OnlineOrderStatus = 'pending' | 'preparing' | 'ready' | 'fulfilled' | 'cancelled';
+export type OnlinePaymentMethod = 'cod' | 'transfer' | 'pickup_pay';
+
+export interface OnlineOrderItem {
+  productId: string;
+  branchId: string;
+  sku: string;
+  name: string;
+  unit: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+}
+
+export interface OnlineOrder {
+  id: string;
+  orderNumber: string;
+  storeId: string;
+  branchId: string;
+  branchName: string;
+  ownerId: string;
+  memberUids: string[];
+  customerName: string;
+  customerPhone: string;
+  customerEmail: string;
+  fulfillmentType: 'delivery' | 'pickup';
+  deliveryAddress: string;
+  orderNote: string;
+  paymentMethod: OnlinePaymentMethod;
+  subtotal: number;
+  deliveryFee: number;
+  taxAmount: number;
+  totalAmount: number;
+  itemCount: number;
+  items: OnlineOrderItem[];
+  status: OnlineOrderStatus;
+  saleId: string;
+  receiptNumber: string;
+  orderDate: string;
   createdAt?: Timestamp | unknown;
   updatedAt?: Timestamp | unknown;
 }

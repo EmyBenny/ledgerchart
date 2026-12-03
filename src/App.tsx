@@ -21,13 +21,15 @@ import {
   Moon,
   Package,
   Receipt,
-  ShieldCheck,
   ShoppingCart,
+  SlidersHorizontal,
+  Store as StoreIcon,
   Sun,
   Wifi,
   WifiOff,
   X,
 } from 'lucide-react';
+import { AdminPortalView } from './components/AdminPortalView';
 import { AnalyticsView } from './components/AnalyticsView';
 import {
   AuthSignInScreen,
@@ -37,6 +39,7 @@ import {
   WorkspaceOnboardingScreen,
 } from './components/AuthGate';
 import { BranchesView } from './components/BranchesView';
+import { CustomerStorefrontPage } from './components/CustomerStorefrontPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { InventoryView } from './components/InventoryView';
 import { MovementsView } from './components/MovementsView';
@@ -50,30 +53,54 @@ import {
   StoreLoadingCinematic,
   type StoreLoadStage,
 } from './components/StoreLoadingCinematic';
-import { TeamAndSecurityView } from './components/TeamAndSecurityView';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { auth, db, handleFirestoreError, OperationType } from './lib/firebase';
 import { hashStaffEmail } from './lib/staffAuth';
 import {
   ensureUserDocuments,
+  syncAllInventoryToStorefrontBestEffort,
   syncMemberUidsAcrossStore,
   updateActiveWorkspace,
 } from './lib/storeOperations';
-import type {
-  Branch,
-  LowStockAlert,
-  NavTab,
-  Product,
-  Sale,
-  StaffDirectoryEntry,
-  StaffInvite,
-  StaffMember,
-  StockMovement,
-  Store,
-  UserPrivateSecurity,
-  UserPublicProfile,
-  UserRole,
+import {
+  ID_REGEX,
+  type AppPortal,
+  type Branch,
+  type LowStockAlert,
+  type NavTab,
+  type OnlineOrder,
+  type Product,
+  type Sale,
+  type StaffDirectoryEntry,
+  type StaffInvite,
+  type StaffMember,
+  type StockMovement,
+  type Store,
+  type StorefrontConfig,
+  type UserPrivateSecurity,
+  type UserPublicProfile,
+  type UserRole,
 } from './types';
+
+function readInitialRoute(): { portal: AppPortal; shopStoreId: string | null } {
+  if (typeof window === 'undefined') {
+    return { portal: 'store', shopStoreId: null };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const rawShop = params.get('shop')?.trim() || '';
+  const validShop = rawShop && ID_REGEX.test(rawShop) && rawShop.length <= 128 ? rawShop : null;
+  if (validShop) {
+    return { portal: 'store', shopStoreId: validShop };
+  }
+  const rawPortal = params.get('portal')?.trim().toLowerCase();
+  if (rawPortal === 'admin') {
+    return { portal: 'admin', shopStoreId: null };
+  }
+  if (rawPortal === 'ledgercart') {
+    return { portal: 'ledgercart', shopStoreId: null };
+  }
+  return { portal: 'store', shopStoreId: null };
+}
 
 function WorkspaceApp() {
   const prefersReducedMotion = useReducedMotion();
@@ -102,6 +129,13 @@ function WorkspaceApp() {
   const [alerts, setAlerts] = useState<LowStockAlert[]>([]);
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [storeInvites, setStoreInvites] = useState<StaffInvite[]>([]);
+  const [storefront, setStorefront] = useState<StorefrontConfig | null>(null);
+  const [onlineOrders, setOnlineOrders] = useState<OnlineOrder[]>([]);
+
+  const [initialRoute] = useState(readInitialRoute);
+  const [activePortal, setActivePortal] = useState<AppPortal>(initialRoute.portal);
+  const [shopStoreId, setShopStoreId] = useState<string | null>(initialRoute.shopStoreId);
+  const [previewStorefront, setPreviewStorefront] = useState(false);
 
   const [activeTab, setActiveTab] = useState<NavTab>('pos');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -115,6 +149,41 @@ function WorkspaceApp() {
   });
 
   const { isOnline, pendingSyncCount, registerPendingWrite } = useOnlineStatus();
+
+  const navigateToPortal = useCallback((nextPortal: AppPortal, nextShopId?: string | null) => {
+    setPreviewStorefront(false);
+    setMobileMenuOpen(false);
+    setActivePortal(nextPortal);
+
+    const resolvedShop =
+      nextPortal === 'store' && nextShopId && ID_REGEX.test(nextShopId) ? nextShopId : null;
+    setShopStoreId(resolvedShop);
+
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('shop');
+      url.searchParams.delete('portal');
+      if (nextPortal === 'store') {
+        if (resolvedShop) {
+          url.searchParams.set('shop', resolvedShop);
+        }
+      } else {
+        url.searchParams.set('portal', nextPortal);
+      }
+      window.history.pushState({}, '', url.toString());
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = readInitialRoute();
+      setActivePortal(next.portal);
+      setShopStoreId(next.shopStoreId);
+      setPreviewStorefront(false);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const reportAsyncFirestoreError = useCallback(
     (err: unknown, op: OperationType, path: string | null) => {
@@ -158,6 +227,7 @@ function WorkspaceApp() {
         setStaffCheckDone(true);
         setStores([]);
         setStoresLoaded(false);
+        setPreviewStorefront(false);
         setAuthChecked(true);
         return;
       }
@@ -317,6 +387,8 @@ function WorkspaceApp() {
       setAlerts([]);
       setStaff([]);
       setStoreInvites([]);
+      setStorefront(null);
+      setOnlineOrders([]);
       return;
     }
 
@@ -391,6 +463,26 @@ function WorkspaceApp() {
       );
     }
 
+    const unsubStorefront = onSnapshot(
+      doc(db, 'storefronts', sid),
+      (snap) => setStorefront(snap.exists() ? (snap.data() as StorefrontConfig) : null),
+      (err) => reportAsyncFirestoreError(err, OperationType.GET, `storefronts/${sid}`)
+    );
+
+    const unsubOnlineOrders = onSnapshot(
+      query(collection(db, 'stores', sid, 'onlineOrders'), where('memberUids', 'array-contains', uid)),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as OnlineOrder);
+        list.sort((a, b) => {
+          const ta = (a.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+          const tb = (b.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+          return tb - ta;
+        });
+        setOnlineOrders(list);
+      },
+      (err) => reportAsyncFirestoreError(err, OperationType.LIST, `stores/${sid}/onlineOrders`)
+    );
+
     return () => {
       unsubBranches();
       unsubProducts();
@@ -399,6 +491,8 @@ function WorkspaceApp() {
       unsubAlerts();
       unsubStaff();
       unsubInvites();
+      unsubStorefront();
+      unsubOnlineOrders();
     };
   }, [securityLoaded, user, activeStore, mfaRequired, reportAsyncFirestoreError]);
 
@@ -409,6 +503,22 @@ function WorkspaceApp() {
       void syncMemberUidsAcrossStore(activeStore);
     }
   }, [user, activeStore]);
+
+  // Automatically sync all active in-stock Inventory/Admin goods into the Online Store catalog
+  useEffect(() => {
+    if (!user || !activeStore || !securityLoaded || mfaRequired) return;
+    if (branches.length === 0) return;
+    const isOwner = activeStore.ownerId === user.uid;
+    const staffEntry = staff.find((s) => s.uid === user.uid);
+    const isManager =
+      (staffEntry?.status === 'active' && staffEntry.role === 'manager') ||
+      (staffDirEntry?.storeId === activeStore.id &&
+        staffDirEntry?.status === 'active' &&
+        staffDirEntry.role === 'manager');
+    if (isOwner || isManager) {
+      void syncAllInventoryToStorefrontBestEffort(activeStore, branches, products);
+    }
+  }, [user, activeStore, securityLoaded, mfaRequired, branches, products, staff, staffDirEntry]);
 
   const currentStaffRecord = useMemo(() => {
     if (!user) return null;
@@ -470,6 +580,14 @@ function WorkspaceApp() {
     [alerts]
   );
 
+  const activeOnlineOrderCount = useMemo(
+    () =>
+      onlineOrders.filter(
+        (o) => o.status === 'pending' || o.status === 'preparing' || o.status === 'ready'
+      ).length,
+    [onlineOrders]
+  );
+
   const navItems: { id: NavTab; label: string; Icon: React.FC<{ className?: string }>; roles: UserRole[] }[] = [
     { id: 'pos', label: 'Sell (Goods Out)', Icon: ShoppingCart, roles: ['owner', 'manager', 'cashier'] },
     { id: 'receipts', label: 'Receipts', Icon: Receipt, roles: ['owner', 'manager', 'cashier'] },
@@ -478,7 +596,6 @@ function WorkspaceApp() {
     { id: 'analytics', label: 'Analytics', Icon: BarChart3, roles: ['owner', 'manager'] },
     { id: 'reports', label: 'Reports & Export', Icon: FileSpreadsheet, roles: ['owner', 'manager'] },
     { id: 'branches', label: 'Branches', Icon: Building2, roles: ['owner', 'manager'] },
-    { id: 'security', label: 'Team & MFA', Icon: ShieldCheck, roles: ['owner'] },
   ];
 
   const allowedNavItems = useMemo(
@@ -505,8 +622,50 @@ function WorkspaceApp() {
     return () => window.clearTimeout(timer);
   }, [readyForOpening, introComplete, prefersReducedMotion]);
 
+  // PORTAL 1: Online Store (Home Landing Page of the App)
+  if (activePortal === 'store' && !previewStorefront) {
+    return (
+      <CustomerStorefrontPage
+        storeId={shopStoreId}
+        preferredStoreId={activeStore?.id || null}
+        isMerchantPreview={false}
+        darkMode={darkMode}
+        onToggleDarkMode={() => setDarkMode((prev) => !prev)}
+        onGoToAdminPortal={() => navigateToPortal('admin')}
+        onGoToLedgerCartPortal={() => navigateToPortal('ledgercart')}
+      />
+    );
+  }
+
+  // Merchant draft preview overlay from Admin Portal
+  if (previewStorefront && readyForOpening && activeStore) {
+    return (
+      <CustomerStorefrontPage
+        storeId={activeStore.id}
+        isMerchantPreview
+        darkMode={darkMode}
+        onToggleDarkMode={() => setDarkMode((prev) => !prev)}
+        onGoToAdminPortal={() => {
+          setPreviewStorefront(false);
+          navigateToPortal('admin');
+        }}
+        onGoToLedgerCartPortal={() => {
+          setPreviewStorefront(false);
+          navigateToPortal('ledgercart');
+        }}
+        onExitToApp={() => setPreviewStorefront(false)}
+      />
+    );
+  }
+
   if (authChecked && !user) {
-    return <AuthSignInScreen />;
+    return (
+      <AuthSignInScreen
+        portalTarget={activePortal === 'admin' ? 'admin' : 'ledgercart'}
+        onBackToStore={() => navigateToPortal('store')}
+        onSwitchTargetPortal={(next) => navigateToPortal(next)}
+      />
+    );
   }
 
   if (authChecked && user && !emailVerified && staffCheckDone && isStaffRevoked) {
@@ -578,6 +737,49 @@ function WorkspaceApp() {
     void updateActiveWorkspace(user.uid, storeId, '');
   };
 
+  // PORTAL 3: Admin Portal (Controls the Online Store + Owner-only Team & MFA)
+  if (readyForOpening && introComplete && activeStore && user && activePortal === 'admin') {
+    return (
+      <>
+        <AdminPortalView
+          stores={stores}
+          activeStore={activeStore}
+          branches={branches}
+          products={products}
+          storefront={storefront}
+          onlineOrders={onlineOrders}
+          staff={staff}
+          invites={storeInvites}
+          user={user}
+          role={currentRole}
+          security={security}
+          darkMode={darkMode}
+          onToggleDarkMode={() => setDarkMode((prev) => !prev)}
+          onSelectStore={handleSelectStore}
+          onGoToOnlineStore={() => navigateToPortal('store')}
+          onOpenStorePreview={() => setPreviewStorefront(true)}
+          onGoToLedgerCartPortal={() => navigateToPortal('ledgercart')}
+          onOrderFulfilled={(sale, queuedOffline) =>
+            setActiveReceipt({ sale, queuedOffline })
+          }
+          onOfflineQueued={registerPendingWrite}
+        />
+
+        {activeReceipt && (
+          <ReceiptModal
+            sale={activeReceipt.sale}
+            store={activeStore}
+            queuedOffline={activeReceipt.queuedOffline}
+            onClose={() => setActiveReceipt(null)}
+          />
+        )}
+
+        <OfflineIndicator isOnline={isOnline} pendingSyncCount={pendingSyncCount} />
+      </>
+    );
+  }
+
+  // PORTAL 2: LedgerCart Portal (POS, Receipts, Inventory, Analytics, Reports, Branches)
   return (
     <>
       <AnimatePresence>
@@ -712,6 +914,39 @@ function WorkspaceApp() {
               </button>
             );
           })}
+
+          {/* Cross-Portal Links */}
+          <div className="pt-4 mt-4 border-t border-slate-200 dark:border-slate-800 space-y-1">
+            <p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              Other Portals
+            </p>
+            <button
+              type="button"
+              onClick={() => navigateToPortal('store')}
+              className="w-full flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 whitespace-nowrap transition-colors cursor-pointer"
+            >
+              <StoreIcon className="w-4 h-4 shrink-0 text-teal-700 dark:text-teal-400" />
+              <span>Online Store</span>
+            </button>
+
+            {currentRole !== 'cashier' && (
+              <button
+                type="button"
+                onClick={() => navigateToPortal('admin')}
+                className="w-full flex items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 whitespace-nowrap transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5">
+                  <SlidersHorizontal className="w-4 h-4 shrink-0 text-slate-700 dark:text-slate-300" />
+                  <span>Admin Portal</span>
+                </span>
+                {activeOnlineOrderCount > 0 && (
+                  <span className="font-mono text-[11px] font-bold text-teal-700 dark:text-teal-400">
+                    {activeOnlineOrderCount}
+                  </span>
+                )}
+              </button>
+            )}
+          </div>
         </nav>
 
         {/* Bottom User Profile */}
@@ -786,6 +1021,29 @@ function WorkspaceApp() {
               >
                 <Bell className="w-3.5 h-3.5" />
                 <span className="font-mono tabular-nums">{unackAlertCount}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => navigateToPortal('store')}
+              className="hidden md:inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <StoreIcon className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+              Online Store
+            </button>
+
+            {currentRole !== 'cashier' && (
+              <button
+                type="button"
+                onClick={() => navigateToPortal('admin')}
+                className="hidden md:inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-white whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                Admin Portal
+                {activeOnlineOrderCount > 0 && (
+                  <span className="font-mono tabular-nums text-[11px]">({activeOnlineOrderCount})</span>
+                )}
               </button>
             )}
 
@@ -900,18 +1158,6 @@ function WorkspaceApp() {
                 user={user}
                 role={currentRole}
                 onOfflineQueued={registerPendingWrite}
-              />
-            )}
-
-            {activeTab === 'security' && currentRole === 'owner' && (
-              <TeamAndSecurityView
-                store={activeStore}
-                branches={branches}
-                staff={staff}
-                invites={storeInvites}
-                user={user}
-                role={currentRole}
-                security={security}
               />
             )}
           </motion.div>

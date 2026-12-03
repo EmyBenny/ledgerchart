@@ -43,6 +43,9 @@ import {
 import type { StaffDirectoryEntry, StaffInvite, UserPrivateSecurity } from '../types';
 
 interface AuthScreenProps {
+  portalTarget?: 'ledgercart' | 'admin';
+  onBackToStore?: () => void;
+  onSwitchTargetPortal?: (next: 'ledgercart' | 'admin') => void;
   onSignInError?: (msg: string) => void;
 }
 
@@ -70,7 +73,11 @@ function formatAuthError(err: unknown): string {
   }
 }
 
-export const AuthSignInScreen: React.FC<AuthScreenProps> = () => {
+export const AuthSignInScreen: React.FC<AuthScreenProps> = ({
+  portalTarget = 'ledgercart',
+  onBackToStore,
+  onSwitchTargetPortal,
+}) => {
   const [portal, setPortal] = useState<'owner' | 'staff'>('owner');
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [fullName, setFullName] = useState('');
@@ -300,6 +307,34 @@ export const AuthSignInScreen: React.FC<AuthScreenProps> = () => {
       {/* Right: Sign In & Registration Panel */}
       <div className="lg:col-span-5 flex items-center justify-center p-6 sm:p-10 lg:p-14 bg-white dark:bg-slate-950">
         <div className="w-full max-w-md space-y-6">
+          {(onBackToStore || onSwitchTargetPortal) && (
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+              {onBackToStore ? (
+                <button
+                  type="button"
+                  onClick={onBackToStore}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  Back to Online Store
+                </button>
+              ) : (
+                <span />
+              )}
+              {onSwitchTargetPortal && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSwitchTargetPortal(portalTarget === 'admin' ? 'ledgercart' : 'admin')
+                  }
+                  className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                >
+                  {portalTarget === 'admin' ? 'Switch to LedgerCart Portal' : 'Switch to Admin Portal'}
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Top-level Portal Selector: Owner vs Appointed Staff */}
           <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 dark:bg-slate-900 p-1 border border-slate-200 dark:border-slate-800">
             <button
@@ -330,7 +365,11 @@ export const AuthSignInScreen: React.FC<AuthScreenProps> = () => {
             <>
               <div className="space-y-1.5">
                 <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-                  {mode === 'signin' ? 'Sign in to your store' : 'Create an owner account'}
+                  {mode === 'signin'
+                    ? portalTarget === 'admin'
+                      ? 'Sign in to Admin Portal'
+                      : 'Sign in to LedgerCart Portal'
+                    : 'Create an owner account'}
                 </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-400">
                   {mode === 'signin'

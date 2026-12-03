@@ -20,12 +20,17 @@ import {
   normalizeStaffEmail,
   provisionStaffAuthAccount,
 } from './staffAuth';
+import { resolveProductImage } from './storefrontMedia';
 import {
   clampStr,
   createSafeId,
   getTodayDateString,
   LIMITS,
   type Branch,
+  type OnlineOrder,
+  type OnlineOrderItem,
+  type OnlineOrderStatus,
+  type OnlinePaymentMethod,
   type PaymentMethod,
   type Product,
   type Sale,
@@ -33,9 +38,316 @@ import {
   type StaffInvite,
   type StaffMember,
   type Store,
+  type StorefrontConfig,
+  type StorefrontPickupBranch,
+  type StorefrontProduct,
   type UserPrivateSecurity,
   type UserPublicProfile,
 } from '../types';
+
+async function ensureDefaultStorefrontBestEffort(
+  store: Store,
+  branches: Branch[] = []
+): Promise<boolean> {
+  try {
+    const sfRef = doc(db, 'storefronts', store.id);
+    const sfSnap = await getDoc(sfRef);
+    if (sfSnap.exists()) return true;
+
+    const pickupBranches: StorefrontPickupBranch[] = branches
+      .filter((b) => b.status === 'active')
+      .slice(0, LIMITS.MAX_MEMBERS)
+      .map((b) => ({
+        id: b.id,
+        name: clampStr(b.name, LIMITS.NAME_MAX),
+        code: clampStr(b.code, LIMITS.CODE_MAX),
+        address: clampStr(b.address, LIMITS.ADDRESS_MAX),
+        phone: clampStr(b.phone, LIMITS.PHONE_MAX),
+      }));
+
+    await setDoc(sfRef, {
+      id: store.id,
+      storeId: store.id,
+      ownerId: store.ownerId,
+      memberUids: store.memberUids.slice(0, LIMITS.MAX_MEMBERS),
+      storeName: clampStr(store.name || 'My Store', LIMITS.NAME_MAX),
+      tagline: 'Fresh everyday groceries & retail',
+      heroHeadline: clampStr(`Shop fresh everyday essentials from ${store.name}`, 160),
+      heroSubtitle:
+        'Browse live branch stock online, order in seconds, and choose doorstep delivery or same-day store pickup.',
+      currency: clampStr(store.currency || '$', LIMITS.CURRENCY_MAX),
+      taxRate: Math.max(0, Math.min(50, Number(store.taxRate) || 0)),
+      deliveryFee: 5,
+      freeDeliveryThreshold: 50,
+      pickupEnabled: true,
+      deliveryEnabled: true,
+      bankTransferInstructions: '',
+      featuredBranchId: 'all',
+      isPublished: true,
+      pickupBranches,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function upsertStorefrontProductBestEffort(
+  store: Store,
+  branchName: string,
+  product: Pick<
+    Product,
+    | 'id'
+    | 'storeId'
+    | 'branchId'
+    | 'ownerId'
+    | 'sku'
+    | 'name'
+    | 'category'
+    | 'unit'
+    | 'sellingPrice'
+    | 'stockQty'
+    | 'isActive'
+  >,
+  overrides?: { description?: string; featured?: boolean; branches?: Branch[] }
+): Promise<void> {
+  try {
+    const sfReady = await ensureDefaultStorefrontBestEffort(store, overrides?.branches);
+    if (!sfReady) return;
+
+    const catRef = doc(db, 'storefronts', store.id, 'catalog', product.id);
+    const catSnap = await getDoc(catRef);
+    const safeBranchName = clampStr(branchName || 'Main Branch', LIMITS.NAME_MAX);
+    const safeStockQty = Math.max(0, Number(product.stockQty) || 0);
+    const shouldShowOnline = Boolean(product.isActive) && safeStockQty > 0;
+    const imageUrl = clampStr(resolveProductImage(product.category, product.name), 400);
+
+    if (catSnap.exists()) {
+      const prev = catSnap.data() as StorefrontProduct;
+      await updateDoc(catRef, {
+        branchName: safeBranchName,
+        sku: clampStr(product.sku, LIMITS.SKU_MAX),
+        name: clampStr(product.name, LIMITS.PRODUCT_NAME_MAX),
+        category: clampStr(product.category || 'General', LIMITS.CATEGORY_MAX),
+        unit: clampStr(product.unit || 'pcs', LIMITS.UNIT_MAX),
+        sellingPrice: Math.max(0, Number(product.sellingPrice) || 0),
+        stockQty: safeStockQty,
+        description: clampStr(
+          overrides?.description !== undefined ? overrides.description : prev.description,
+          300
+        ),
+        imageUrl: clampStr(prev.imageUrl || imageUrl, 400),
+        featured: overrides?.featured !== undefined ? overrides.featured : Boolean(prev.featured),
+        isActive: shouldShowOnline,
+        updatedAt: serverTimestamp(),
+      });
+    } else if (shouldShowOnline) {
+      const catDoc: StorefrontProduct = {
+        id: product.id,
+        storeId: store.id,
+        branchId: product.branchId,
+        branchName: safeBranchName,
+        ownerId: store.ownerId,
+        sku: clampStr(product.sku, LIMITS.SKU_MAX),
+        name: clampStr(product.name, LIMITS.PRODUCT_NAME_MAX),
+        category: clampStr(product.category || 'General', LIMITS.CATEGORY_MAX),
+        unit: clampStr(product.unit || 'pcs', LIMITS.UNIT_MAX),
+        sellingPrice: Math.max(0, Number(product.sellingPrice) || 0),
+        stockQty: safeStockQty,
+        description: clampStr(
+          overrides?.description || `${product.category || 'General'} · ${product.unit || 'pcs'} (${safeBranchName})`,
+          300
+        ),
+        imageUrl,
+        featured: overrides?.featured ?? true,
+        isActive: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(catRef, catDoc);
+    }
+  } catch {
+    // Storefront sync is best-effort so POS/inventory operations never block
+  }
+}
+
+async function syncCatalogStockBestEffort(
+  storeId: string,
+  updates: Array<{ productId: string; stockQty: number; isActive?: boolean }>
+): Promise<void> {
+  if (updates.length === 0) return;
+  try {
+    const sfSnap = await getDoc(doc(db, 'storefronts', storeId));
+    if (!sfSnap.exists()) return;
+    await Promise.all(
+      updates.map(async ({ productId, stockQty, isActive }) => {
+        const catRef = doc(db, 'storefronts', storeId, 'catalog', productId);
+        const catSnap = await getDoc(catRef);
+        if (!catSnap.exists()) return;
+        const safeQty = Math.max(0, stockQty);
+        const payload: Record<string, unknown> = {
+          stockQty: safeQty,
+          updatedAt: serverTimestamp(),
+        };
+        if (safeQty === 0) {
+          payload.isActive = false;
+        } else if (isActive !== undefined) {
+          payload.isActive = isActive;
+        }
+        await updateDoc(catRef, payload);
+      })
+    );
+  } catch {
+    // Storefront sync is best-effort so POS/inventory operations never block
+  }
+}
+
+const inFlightCatalogSyncs = new Map<string, Promise<void>>();
+const completedCatalogSyncSignatures = new Map<string, string>();
+
+export async function syncAllInventoryToStorefrontBestEffort(
+  store: Store,
+  branches: Branch[],
+  products: Product[]
+): Promise<void> {
+  const sig = `${store.id}:${store.name}:${store.currency}:${store.taxRate}:${products
+    .map((p) => `${p.id}=${p.stockQty}:${p.sellingPrice}:${p.name}:${p.category}:${p.unit}:${p.sku}:${p.isActive}`)
+    .join('|')}`;
+
+  if (completedCatalogSyncSignatures.get(store.id) === sig) {
+    return;
+  }
+  const existing = inFlightCatalogSyncs.get(store.id);
+  if (existing) {
+    return existing;
+  }
+
+  const runSync = (async () => {
+    try {
+      const sfReady = await ensureDefaultStorefrontBestEffort(store, branches);
+      if (!sfReady) return;
+
+      const branchNameById = new Map(branches.map((b) => [b.id, b.name]));
+      const existingCatSnap = await getDocs(
+        query(
+          collection(db, 'storefronts', store.id, 'catalog'),
+          where('storeId', '==', store.id),
+          where('isActive', '==', true)
+        )
+      ).catch(() => null);
+      const existingCatMap = new Map<string, StorefrontProduct>();
+      existingCatSnap?.forEach((d) => {
+        existingCatMap.set(d.id, d.data() as StorefrontProduct);
+      });
+
+      const activeProducts = products.filter((p) => p.isActive && p.stockQty > 0);
+      const allProductIds = new Set(products.map((p) => p.id));
+      const productsToWrite: Product[] = [];
+
+      for (const p of activeProducts) {
+        const branchName = clampStr(branchNameById.get(p.branchId) || 'Main Branch', LIMITS.NAME_MAX);
+        const cat = existingCatMap.get(p.id);
+        if (
+          !cat ||
+          cat.name !== clampStr(p.name, LIMITS.PRODUCT_NAME_MAX) ||
+          cat.sku !== clampStr(p.sku, LIMITS.SKU_MAX) ||
+          cat.category !== clampStr(p.category, LIMITS.CATEGORY_MAX) ||
+          cat.unit !== clampStr(p.unit, LIMITS.UNIT_MAX) ||
+          cat.branchName !== branchName ||
+          cat.sellingPrice !== Math.max(0, Number(p.sellingPrice) || 0) ||
+          cat.stockQty !== Math.max(0, Number(p.stockQty) || 0) ||
+          !cat.isActive
+        ) {
+          productsToWrite.push(p);
+        }
+      }
+
+      for (let i = 0; i < productsToWrite.length; i += 350) {
+        const chunk = productsToWrite.slice(i, i + 350);
+        const batch = writeBatch(db);
+        chunk.forEach((p, idx) => {
+          const catRef = doc(db, 'storefronts', store.id, 'catalog', p.id);
+          const prev = existingCatMap.get(p.id);
+          const branchName = clampStr(branchNameById.get(p.branchId) || 'Main Branch', LIMITS.NAME_MAX);
+          const imageUrl = clampStr(prev?.imageUrl || resolveProductImage(p.category, p.name), 400);
+          const description = clampStr(
+            prev?.description || `${p.category} · ${p.unit} (${branchName})`,
+            300
+          );
+
+          if (prev) {
+            batch.update(catRef, {
+              branchName,
+              sku: clampStr(p.sku, LIMITS.SKU_MAX),
+              name: clampStr(p.name, LIMITS.PRODUCT_NAME_MAX),
+              category: clampStr(p.category, LIMITS.CATEGORY_MAX),
+              unit: clampStr(p.unit, LIMITS.UNIT_MAX),
+              sellingPrice: Math.max(0, Number(p.sellingPrice) || 0),
+              stockQty: Math.max(0, Number(p.stockQty) || 0),
+              description,
+              imageUrl,
+              featured: prev.featured,
+              isActive: true,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            const catDoc: StorefrontProduct = {
+              id: p.id,
+              storeId: store.id,
+              branchId: p.branchId,
+              branchName,
+              ownerId: store.ownerId,
+              sku: clampStr(p.sku, LIMITS.SKU_MAX),
+              name: clampStr(p.name, LIMITS.PRODUCT_NAME_MAX),
+              category: clampStr(p.category, LIMITS.CATEGORY_MAX),
+              unit: clampStr(p.unit, LIMITS.UNIT_MAX),
+              sellingPrice: Math.max(0, Number(p.sellingPrice) || 0),
+              stockQty: Math.max(0, Number(p.stockQty) || 0),
+              description,
+              imageUrl,
+              featured: i + idx < 6,
+              isActive: true,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            };
+            batch.set(catRef, catDoc);
+          }
+        });
+        await batch.commit();
+      }
+
+      const activeIds = new Set(activeProducts.map((p) => p.id));
+      const staleIds = Array.from(existingCatMap.keys()).filter((id) => !activeIds.has(id));
+      for (let i = 0; i < staleIds.length; i += 350) {
+        const batch = writeBatch(db);
+        staleIds.slice(i, i + 350).forEach((staleId) => {
+          const catDocRef = doc(db, 'storefronts', store.id, 'catalog', staleId);
+          if (allProductIds.has(staleId)) {
+            batch.update(catDocRef, {
+              stockQty: 0,
+              isActive: false,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.delete(catDocRef);
+          }
+        });
+        await batch.commit();
+      }
+
+      completedCatalogSyncSignatures.set(store.id, sig);
+    } catch {
+      // Best-effort automatic background sync
+    }
+  })().finally(() => {
+    inFlightCatalogSyncs.delete(store.id);
+  });
+
+  inFlightCatalogSyncs.set(store.id, runSync);
+  return runSync;
+}
 
 async function commitWithOfflineSupport(
   commitFn: () => Promise<void>,
@@ -229,6 +541,7 @@ export async function createStoreWorkspace(
     handleFirestoreError(err, OperationType.WRITE, `stores/${storeId}/branches/${branchId}`);
   }
 
+  void ensureDefaultStorefrontBestEffort(storePayload, [branchPayload]);
   return { storeId, branchId };
 }
 
@@ -393,6 +706,10 @@ export async function createProductWithInitialStock(
     `stores/${store.id}/products/${productId}`,
     onOfflineQueued
   );
+
+  void upsertStorefrontProductBestEffort(store, branch.name, product, {
+    branches: [branch],
+  });
   return productId;
 }
 
@@ -411,7 +728,15 @@ export async function updateProductDetails(
     supplier: string;
     isActive: boolean;
   },
-  onOfflineQueued?: () => void
+  onOfflineQueued?: () => void,
+  syncMeta?: {
+    store: Store;
+    branchName?: string;
+    branchId?: string;
+    stockQty?: number;
+    description?: string;
+    featured?: boolean;
+  }
 ): Promise<void> {
   await commitWithOfflineSupport(
     () =>
@@ -432,11 +757,72 @@ export async function updateProductDetails(
     `stores/${storeId}/products/${productId}`,
     onOfflineQueued
   );
+
+  try {
+    if (syncMeta?.store) {
+      await upsertStorefrontProductBestEffort(
+        syncMeta.store,
+        syncMeta.branchName || 'Main Branch',
+        {
+          id: productId,
+          storeId,
+          branchId: syncMeta.branchId || 'main',
+          ownerId: syncMeta.store.ownerId,
+          sku: input.sku,
+          name: input.name,
+          category: input.category,
+          unit: input.unit,
+          sellingPrice: input.sellingPrice,
+          stockQty: syncMeta.stockQty ?? 0,
+          isActive: input.isActive,
+        },
+        { description: syncMeta.description, featured: syncMeta.featured }
+      );
+      return;
+    }
+
+    const catRef = doc(db, 'storefronts', storeId, 'catalog', productId);
+    const catSnap = await getDoc(catRef);
+    if (catSnap.exists()) {
+      const prev = catSnap.data() as StorefrontProduct;
+      await updateDoc(catRef, {
+        sku: clampStr(input.sku, LIMITS.SKU_MAX),
+        name: clampStr(input.name, LIMITS.PRODUCT_NAME_MAX),
+        category: clampStr(input.category, LIMITS.CATEGORY_MAX),
+        unit: clampStr(input.unit, LIMITS.UNIT_MAX),
+        sellingPrice: Math.max(0, Number(input.sellingPrice) || 0),
+        imageUrl: clampStr(prev.imageUrl || resolveProductImage(input.category, input.name), 400),
+        isActive: input.isActive,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const [storeSnap, prodSnap] = await Promise.all([
+        getDoc(doc(db, 'stores', storeId)),
+        getDoc(doc(db, 'stores', storeId, 'products', productId)),
+      ]);
+      if (storeSnap.exists() && prodSnap.exists()) {
+        const storeData = storeSnap.data() as Store;
+        const prodData = prodSnap.data() as Product;
+        const branchSnap = await getDoc(doc(db, 'stores', storeId, 'branches', prodData.branchId));
+        const bName = branchSnap.exists()
+          ? ((branchSnap.data() as Branch).name || 'Main Branch')
+          : 'Main Branch';
+        await upsertStorefrontProductBestEffort(storeData, bName, prodData);
+      }
+    }
+  } catch {
+    // Best-effort catalog mirror
+  }
 }
 
 export async function deleteProduct(storeId: string, productId: string): Promise<void> {
   try {
+    completedCatalogSyncSignatures.delete(storeId);
     await deleteDoc(doc(db, 'stores', storeId, 'products', productId));
+    await Promise.all([
+      deleteDoc(doc(db, 'storefronts', storeId, 'catalog', productId)).catch(() => undefined),
+      deleteDoc(doc(db, 'stores', storeId, 'alerts', `alert_${productId}`)).catch(() => undefined),
+    ]);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `stores/${storeId}/products/${productId}`);
   }
@@ -541,6 +927,11 @@ export async function recordGoodsIn(
     `stores/${store.id}/products/${product.id}`,
     onOfflineQueued
   );
+
+  void upsertStorefrontProductBestEffort(store, branch.name, {
+    ...product,
+    stockQty: newQty,
+  });
 }
 
 export async function recordStockAdjustment(
@@ -632,6 +1023,11 @@ export async function recordStockAdjustment(
     `stores/${store.id}/products/${product.id}`,
     onOfflineQueued
   );
+
+  void upsertStorefrontProductBestEffort(store, branch.name, {
+    ...product,
+    stockQty: newQty,
+  });
 }
 
 export async function transferStockBetweenBranches(
@@ -784,6 +1180,26 @@ export async function transferStockBetweenBranches(
     `stores/${store.id}/movements/${movOutId}`,
     onOfflineQueued
   );
+
+  void upsertStorefrontProductBestEffort(store, sourceBranch.name, {
+    ...sourceProduct,
+    stockQty: srcNewQty,
+  });
+  void upsertStorefrontProductBestEffort(store, targetBranch.name, {
+    ...(existingTargetProduct || {
+      id: targetProductId,
+      storeId: store.id,
+      branchId: targetBranch.id,
+      ownerId: store.ownerId,
+      sku: sourceProduct.sku,
+      name: sourceProduct.name,
+      category: sourceProduct.category,
+      unit: sourceProduct.unit,
+      sellingPrice: sourceProduct.sellingPrice,
+      isActive: true,
+    }),
+    stockQty: targetNewQty,
+  });
 }
 
 export async function completePosCheckout(
@@ -928,6 +1344,19 @@ export async function completePosCheckout(
     OperationType.WRITE,
     `stores/${store.id}/sales/${saleId}`,
     onOfflineQueued
+  );
+
+  completedCatalogSyncSignatures.delete(store.id);
+  void syncCatalogStockBestEffort(
+    store.id,
+    cart.slice(0, LIMITS.MAX_SALE_ITEMS).map(({ product, quantity }) => {
+      const nextQty = Math.max(0, product.stockQty - quantity);
+      return {
+        productId: product.id,
+        stockQty: nextQty,
+        isActive: nextQty === 0 ? false : undefined,
+      };
+    })
   );
 
   for (const item of lowStockNotifications) {
@@ -1188,10 +1617,18 @@ export async function syncMemberUidsAcrossStore(store: Store): Promise<void> {
   }
 
   const runSync = (async () => {
-    const subcollections = ['branches', 'products', 'sales', 'alerts', 'movements', 'staff'] as const;
+    const subcollections = [
+      'branches',
+      'products',
+      'sales',
+      'alerts',
+      'movements',
+      'onlineOrders',
+      'staff',
+    ] as const;
 
-    await Promise.all(
-      subcollections.map(async (colName) => {
+    await Promise.all([
+      ...subcollections.map(async (colName) => {
         const listQuery =
           colName === 'staff'
             ? query(collection(db, 'stores', store.id, colName), where('ownerId', '==', store.ownerId))
@@ -1230,8 +1667,25 @@ export async function syncMemberUidsAcrossStore(store: Store): Promise<void> {
               handleFirestoreError(err, OperationType.UPDATE, `stores/${store.id}/${colName}`)
             );
         }
-      })
-    );
+      }),
+      (async () => {
+        const sfRef = doc(db, 'storefronts', store.id);
+        const sfSnap = await getDoc(sfRef).catch(() => null);
+        if (sfSnap?.exists()) {
+          const sfData = sfSnap.data() as { memberUids?: string[] };
+          const current = sfData.memberUids || [];
+          const missing = targetMembers.some((uid) => !current.includes(uid));
+          if (missing) {
+            await updateDoc(sfRef, {
+              memberUids: targetMembers,
+              updatedAt: serverTimestamp(),
+            }).catch((err) =>
+              handleFirestoreError(err, OperationType.UPDATE, `storefronts/${store.id}`)
+            );
+          }
+        }
+      })(),
+    ]);
   })().finally(() => {
     inFlightMemberSyncs.delete(syncKey);
   });
@@ -1328,4 +1782,476 @@ export async function seedStarterSupermarketCatalog(
   for (const item of starterItems) {
     await createProductWithInitialStock(store, branch, user, item);
   }
+}
+
+export async function saveStorefrontAndSyncCatalog(
+  store: Store,
+  branches: Branch[],
+  products: Product[],
+  existingStorefront: StorefrontConfig | null,
+  params: {
+    storeName: string;
+    tagline: string;
+    heroHeadline: string;
+    heroSubtitle: string;
+    deliveryFee: number;
+    freeDeliveryThreshold: number;
+    pickupEnabled: boolean;
+    deliveryEnabled: boolean;
+    bankTransferInstructions: string;
+    featuredBranchId: string;
+    isPublished: boolean;
+  }
+): Promise<void> {
+  const sfRef = doc(db, 'storefronts', store.id);
+  const branchNameById = new Map(branches.map((b) => [b.id, b.name]));
+  const pickupBranches: StorefrontPickupBranch[] = branches
+    .filter((b) => b.status === 'active')
+    .slice(0, LIMITS.MAX_MEMBERS)
+    .map((b) => ({
+      id: b.id,
+      name: clampStr(b.name, LIMITS.NAME_MAX),
+      code: clampStr(b.code, LIMITS.CODE_MAX),
+      address: clampStr(b.address, LIMITS.ADDRESS_MAX),
+      phone: clampStr(b.phone, LIMITS.PHONE_MAX),
+    }));
+
+  const sfPayload: Omit<StorefrontConfig, 'createdAt' | 'updatedAt'> & {
+    createdAt?: unknown;
+    updatedAt: unknown;
+  } = {
+    id: store.id,
+    storeId: store.id,
+    ownerId: store.ownerId,
+    memberUids: store.memberUids.slice(0, LIMITS.MAX_MEMBERS),
+    storeName: clampStr(params.storeName || store.name, LIMITS.NAME_MAX),
+    tagline: clampStr(params.tagline, 180),
+    heroHeadline: clampStr(params.heroHeadline || `Shop fresh everyday essentials from ${store.name}`, 160),
+    heroSubtitle: clampStr(params.heroSubtitle, 320),
+    currency: clampStr(store.currency || '$', LIMITS.CURRENCY_MAX),
+    taxRate: Math.max(0, Math.min(50, Number(store.taxRate) || 0)),
+    deliveryFee: Math.max(0, Math.min(100000, Number(params.deliveryFee) || 0)),
+    freeDeliveryThreshold: Math.max(0, Math.min(10000000, Number(params.freeDeliveryThreshold) || 0)),
+    pickupEnabled: Boolean(params.pickupEnabled),
+    deliveryEnabled: Boolean(params.deliveryEnabled),
+    bankTransferInstructions: clampStr(params.bankTransferInstructions, 240),
+    featuredBranchId: clampStr(params.featuredBranchId || 'all', LIMITS.ID_MAX),
+    isPublished: Boolean(params.isPublished),
+    pickupBranches,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    if (existingStorefront) {
+      await updateDoc(sfRef, {
+        storeName: sfPayload.storeName,
+        tagline: sfPayload.tagline,
+        heroHeadline: sfPayload.heroHeadline,
+        heroSubtitle: sfPayload.heroSubtitle,
+        currency: sfPayload.currency,
+        taxRate: sfPayload.taxRate,
+        deliveryFee: sfPayload.deliveryFee,
+        freeDeliveryThreshold: sfPayload.freeDeliveryThreshold,
+        pickupEnabled: sfPayload.pickupEnabled,
+        deliveryEnabled: sfPayload.deliveryEnabled,
+        bankTransferInstructions: sfPayload.bankTransferInstructions,
+        featuredBranchId: sfPayload.featuredBranchId,
+        isPublished: sfPayload.isPublished,
+        pickupBranches: sfPayload.pickupBranches,
+        memberUids: sfPayload.memberUids,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(sfRef, {
+        ...sfPayload,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `storefronts/${store.id}`);
+  }
+
+  // Sync all store products to the public storefront catalog projection
+  const existingCatalogSnap = await getDocs(
+    query(
+      collection(db, 'storefronts', store.id, 'catalog'),
+      where('storeId', '==', store.id),
+      where('isActive', '==', true)
+    )
+  ).catch(() => null);
+  const existingCatMap = new Map<string, StorefrontProduct>();
+  existingCatalogSnap?.forEach((d) => {
+    existingCatMap.set(d.id, d.data() as StorefrontProduct);
+  });
+
+  completedCatalogSyncSignatures.delete(store.id);
+  const activeProducts = products.filter((p) => p.isActive && p.stockQty > 0);
+  const allProductIds = new Set(products.map((p) => p.id));
+  for (let i = 0; i < activeProducts.length; i += 350) {
+    const chunk = activeProducts.slice(i, i + 350);
+    const batch = writeBatch(db);
+    chunk.forEach((p, idx) => {
+      const catRef = doc(db, 'storefronts', store.id, 'catalog', p.id);
+      const prev = existingCatMap.get(p.id);
+      const branchName = clampStr(
+        branchNameById.get(p.branchId) || 'Main Branch',
+        LIMITS.NAME_MAX
+      );
+      const imageUrl = clampStr(
+        prev?.imageUrl || resolveProductImage(p.category, p.name),
+        400
+      );
+      const description = clampStr(
+        prev?.description || `${p.category} · ${p.unit} (${branchName})`,
+        300
+      );
+
+      if (prev) {
+        batch.update(catRef, {
+          branchName,
+          sku: clampStr(p.sku, LIMITS.SKU_MAX),
+          name: clampStr(p.name, LIMITS.PRODUCT_NAME_MAX),
+          category: clampStr(p.category, LIMITS.CATEGORY_MAX),
+          unit: clampStr(p.unit, LIMITS.UNIT_MAX),
+          sellingPrice: Math.max(0, Number(p.sellingPrice) || 0),
+          stockQty: Math.max(0, Number(p.stockQty) || 0),
+          description,
+          imageUrl,
+          featured: prev.featured ?? idx < 6,
+          isActive: true,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const catDoc: StorefrontProduct = {
+          id: p.id,
+          storeId: store.id,
+          branchId: p.branchId,
+          branchName,
+          ownerId: store.ownerId,
+          sku: clampStr(p.sku, LIMITS.SKU_MAX),
+          name: clampStr(p.name, LIMITS.PRODUCT_NAME_MAX),
+          category: clampStr(p.category, LIMITS.CATEGORY_MAX),
+          unit: clampStr(p.unit, LIMITS.UNIT_MAX),
+          sellingPrice: Math.max(0, Number(p.sellingPrice) || 0),
+          stockQty: Math.max(0, Number(p.stockQty) || 0),
+          description,
+          imageUrl,
+          featured: i + idx < 6,
+          isActive: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        batch.set(catRef, catDoc);
+      }
+    });
+
+    await batch
+      .commit()
+      .catch((err) =>
+        handleFirestoreError(err, OperationType.WRITE, `storefronts/${store.id}/catalog`)
+      );
+  }
+
+  const activeIds = new Set(activeProducts.map((p) => p.id));
+  const staleIds = Array.from(existingCatMap.keys()).filter((id) => !activeIds.has(id));
+  for (let i = 0; i < staleIds.length; i += 350) {
+    const batch = writeBatch(db);
+    staleIds.slice(i, i + 350).forEach((staleId) => {
+      const catDocRef = doc(db, 'storefronts', store.id, 'catalog', staleId);
+      if (allProductIds.has(staleId)) {
+        batch.update(catDocRef, {
+          stockQty: 0,
+          isActive: false,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.delete(catDocRef);
+      }
+    });
+    await batch
+      .commit()
+      .catch((err) =>
+        handleFirestoreError(err, OperationType.UPDATE, `storefronts/${store.id}/catalog`)
+      );
+  }
+}
+
+export async function updateStorefrontCatalogItem(
+  storeId: string,
+  productId: string,
+  updates: Partial<Pick<StorefrontProduct, 'featured' | 'isActive' | 'description'>>
+): Promise<void> {
+  const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  if (updates.featured !== undefined) payload.featured = updates.featured;
+  if (updates.isActive !== undefined) payload.isActive = updates.isActive;
+  if (updates.description !== undefined) payload.description = clampStr(updates.description, 300);
+  try {
+    await updateDoc(doc(db, 'storefronts', storeId, 'catalog', productId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `storefronts/${storeId}/catalog/${productId}`);
+  }
+}
+
+export async function submitOnlineOrder(
+  storefront: StorefrontConfig,
+  cart: { item: StorefrontProduct; quantity: number }[],
+  params: {
+    customerName: string;
+    customerPhone: string;
+    customerEmail: string;
+    fulfillmentType: 'delivery' | 'pickup';
+    branchId: string;
+    branchName: string;
+    deliveryAddress: string;
+    orderNote: string;
+    paymentMethod: OnlinePaymentMethod;
+  }
+): Promise<OnlineOrder> {
+  const orderId = createSafeId('ord');
+  const orderNumber = `ORD-${Date.now().toString().slice(-6)}`;
+  const today = getTodayDateString();
+
+  const items: OnlineOrderItem[] = cart.slice(0, 50).map(({ item, quantity }) => ({
+    productId: item.id,
+    branchId: item.branchId,
+    sku: item.sku,
+    name: item.name,
+    unit: item.unit,
+    quantity: Math.max(1, Math.min(item.stockQty || 999, quantity)),
+    unitPrice: item.sellingPrice,
+    lineTotal: Number((item.sellingPrice * quantity).toFixed(2)),
+  }));
+
+  const subtotal = Number(items.reduce((acc, i) => acc + i.lineTotal, 0).toFixed(2));
+  const qualifiesFreeDelivery =
+    storefront.freeDeliveryThreshold > 0 && subtotal >= storefront.freeDeliveryThreshold;
+  const deliveryFee =
+    params.fulfillmentType === 'delivery' && !qualifiesFreeDelivery
+      ? Math.max(0, storefront.deliveryFee || 0)
+      : 0;
+  const taxAmount = Number(((subtotal * (storefront.taxRate || 0)) / 100).toFixed(2));
+  const totalAmount = Number((subtotal + deliveryFee + taxAmount).toFixed(2));
+  const itemCount = items.reduce((acc, i) => acc + i.quantity, 0);
+
+  const payload: OnlineOrder = {
+    id: orderId,
+    orderNumber,
+    storeId: storefront.storeId,
+    branchId: clampStr(params.branchId || storefront.pickupBranches[0]?.id || 'main', LIMITS.ID_MAX),
+    branchName: clampStr(params.branchName || storefront.storeName, LIMITS.NAME_MAX),
+    ownerId: storefront.ownerId,
+    memberUids: storefront.memberUids.slice(0, LIMITS.MAX_MEMBERS),
+    customerName: clampStr(params.customerName, LIMITS.NAME_MAX),
+    customerPhone: clampStr(params.customerPhone, LIMITS.PHONE_MAX),
+    customerEmail: clampStr(params.customerEmail, LIMITS.EMAIL_MAX),
+    fulfillmentType: params.fulfillmentType,
+    deliveryAddress:
+      params.fulfillmentType === 'delivery'
+        ? clampStr(params.deliveryAddress, LIMITS.ADDRESS_MAX)
+        : clampStr(`Pickup at ${params.branchName}`, LIMITS.ADDRESS_MAX),
+    orderNote: clampStr(params.orderNote, LIMITS.NOTE_MAX),
+    paymentMethod: params.paymentMethod,
+    subtotal,
+    deliveryFee,
+    taxAmount,
+    totalAmount,
+    itemCount,
+    items,
+    status: 'pending',
+    saleId: '',
+    receiptNumber: '',
+    orderDate: today,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'stores', storefront.storeId, 'onlineOrders', orderId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `stores/${storefront.storeId}/onlineOrders/${orderId}`);
+  }
+
+  return {
+    ...payload,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+}
+
+export async function updateOnlineOrderStatus(
+  storeId: string,
+  orderId: string,
+  status: Extract<OnlineOrderStatus, 'preparing' | 'ready' | 'cancelled'>
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'stores', storeId, 'onlineOrders', orderId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `stores/${storeId}/onlineOrders/${orderId}`);
+  }
+}
+
+export async function fulfillOnlineOrder(
+  store: Store,
+  branches: Branch[],
+  products: Product[],
+  order: OnlineOrder,
+  user: User,
+  onOfflineQueued?: () => void
+): Promise<{ sale: Sale; queuedOffline: boolean }> {
+  const today = getTodayDateString();
+  const saleId = createSafeId('sale');
+  const branch = branches.find((b) => b.id === order.branchId) || branches[0];
+  const branchCode = branch?.code || 'WEB';
+  const branchName = clampStr(branch?.name || order.branchName || 'Online Store', LIMITS.NAME_MAX);
+  const branchId = branch?.id || order.branchId;
+  const receiptNumber = `WEB-${branchCode.toUpperCase()}-${Date.now().toString().slice(-6)}`;
+  const actorName = clampStr(user.displayName || user.email || 'Manager', LIMITS.NAME_MAX);
+  const productById = new Map(products.map((p) => [p.id, p]));
+
+  const saleItems: SaleLineItem[] = order.items.slice(0, LIMITS.MAX_SALE_ITEMS).map((item) => {
+    const inv = productById.get(item.productId);
+    return {
+      productId: item.productId,
+      sku: item.sku,
+      name: item.name,
+      unit: item.unit,
+      quantity: item.quantity,
+      unitPrice: item.unitPrice,
+      unitCost: inv?.costPrice ?? 0,
+      lineTotal: item.lineTotal,
+    };
+  });
+
+  const totalCost = Number(saleItems.reduce((acc, i) => acc + i.unitCost * i.quantity, 0).toFixed(2));
+  const posPaymentMethod: PaymentMethod =
+    order.paymentMethod === 'transfer' ? 'transfer' : 'cash';
+
+  const saleDoc: Sale = {
+    id: saleId,
+    receiptNumber,
+    storeId: store.id,
+    branchId,
+    branchName,
+    ownerId: store.ownerId,
+    memberUids: store.memberUids.slice(0, LIMITS.MAX_MEMBERS),
+    cashierUid: user.uid,
+    cashierName: actorName,
+    customerName: clampStr(`${order.customerName} (${order.orderNumber})`, LIMITS.NAME_MAX),
+    paymentMethod: posPaymentMethod,
+    subtotal: order.subtotal,
+    discountAmount: 0,
+    taxAmount: order.taxAmount + order.deliveryFee,
+    totalAmount: order.totalAmount,
+    totalCost,
+    amountTendered: order.totalAmount,
+    changeDue: 0,
+    itemCount: order.itemCount,
+    items: saleItems,
+    status: 'completed',
+    saleDate: today,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'stores', store.id, 'sales', saleId), saleDoc);
+  batch.update(doc(db, 'stores', store.id, 'onlineOrders', order.id), {
+    status: 'fulfilled',
+    saleId,
+    receiptNumber,
+    updatedAt: serverTimestamp(),
+  });
+
+  const catalogUpdates: Array<{ productId: string; stockQty: number; isActive: boolean }> = [];
+
+  for (const item of order.items) {
+    const product = productById.get(item.productId);
+    if (!product) continue;
+    const counters = normalizeDailyCounters(product, today);
+    const newQty = Math.max(0, product.stockQty - item.quantity);
+
+    batch.update(doc(db, 'stores', store.id, 'products', product.id), {
+      stockQty: newQty,
+      openingStockToday: counters.openingStockToday,
+      goodsInToday: counters.goodsInToday,
+      goodsOutToday: counters.goodsOutToday + item.quantity,
+      lastResetDate: today,
+      updatedAt: serverTimestamp(),
+    });
+
+    catalogUpdates.push({ productId: product.id, stockQty: newQty, isActive: newQty > 0 });
+
+    const movId = createSafeId('mov');
+    batch.set(doc(db, 'stores', store.id, 'movements', movId), {
+      id: movId,
+      storeId: store.id,
+      branchId: product.branchId,
+      branchName: clampStr(
+        branches.find((b) => b.id === product.branchId)?.name || branchName,
+        LIMITS.NAME_MAX
+      ),
+      productId: product.id,
+      productName: product.name,
+      sku: product.sku,
+      ownerId: store.ownerId,
+      memberUids: store.memberUids.slice(0, LIMITS.MAX_MEMBERS),
+      type: 'sale_out',
+      quantity: item.quantity,
+      previousQty: product.stockQty,
+      newQty,
+      unitCost: product.costPrice,
+      reference: receiptNumber,
+      supplierOrNote: clampStr(`Online Order ${order.orderNumber} (${order.fulfillmentType})`, LIMITS.NOTE_MAX),
+      actorUid: user.uid,
+      actorName,
+      movementDate: today,
+      createdAt: serverTimestamp(),
+    });
+
+    if (newQty <= product.reorderLevel) {
+      const alertId = `alert_${product.id}`;
+      batch.set(doc(db, 'stores', store.id, 'alerts', alertId), {
+        id: alertId,
+        storeId: store.id,
+        branchId: product.branchId,
+        branchName: clampStr(
+          branches.find((b) => b.id === product.branchId)?.name || branchName,
+          LIMITS.NAME_MAX
+        ),
+        productId: product.id,
+        productName: product.name,
+        sku: product.sku,
+        ownerId: store.ownerId,
+        memberUids: store.memberUids.slice(0, LIMITS.MAX_MEMBERS),
+        currentQty: newQty,
+        reorderLevel: product.reorderLevel,
+        severity: newQty === 0 ? 'critical' : 'low',
+        acknowledged: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  const { queuedOffline } = await commitWithOfflineSupport(
+    () => batch.commit(),
+    OperationType.WRITE,
+    `stores/${store.id}/onlineOrders/${order.id}`,
+    onOfflineQueued
+  );
+
+  completedCatalogSyncSignatures.delete(store.id);
+  void syncCatalogStockBestEffort(store.id, catalogUpdates);
+
+  return {
+    sale: {
+      ...saleDoc,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    },
+    queuedOffline,
+  };
 }

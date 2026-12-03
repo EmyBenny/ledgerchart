@@ -724,6 +724,93 @@
         }
       },
       "required": ["id", "storeId", "branchId", "branchName", "productId", "productName", "sku", "ownerId", "memberUids", "currentQty", "reorderLevel", "severity", "acknowledged", "createdAt", "updatedAt"]
+    },
+    "StorefrontConfig": {
+      "title": "StorefrontConfig",
+      "description": "Public e-commerce portal configuration and pickup branch summary for a store.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "storeId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "ownerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "memberUids": { "type": "array", "maxLength": 20 },
+        "storeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 180 },
+        "heroHeadline": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "heroSubtitle": { "type": "string", "maxLength": 320 },
+        "currency": { "type": "string", "minLength": 1, "maxLength": 10 },
+        "taxRate": { "type": "number" },
+        "deliveryFee": { "type": "number" },
+        "freeDeliveryThreshold": { "type": "number" },
+        "pickupEnabled": { "type": "boolean" },
+        "deliveryEnabled": { "type": "boolean" },
+        "bankTransferInstructions": { "type": "string", "maxLength": 240 },
+        "featuredBranchId": { "type": "string", "maxLength": 128 },
+        "isPublished": { "type": "boolean" },
+        "pickupBranches": { "type": "array", "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "storeId", "ownerId", "memberUids", "storeName", "tagline", "heroHeadline", "heroSubtitle", "currency", "taxRate", "deliveryFee", "freeDeliveryThreshold", "pickupEnabled", "deliveryEnabled", "bankTransferInstructions", "featuredBranchId", "isPublished", "pickupBranches", "createdAt", "updatedAt"]
+    },
+    "StorefrontProduct": {
+      "title": "StorefrontProduct",
+      "description": "Public e-commerce catalog item synced from store inventory without internal cost or supplier data.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "storeId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "branchId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "branchName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ownerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "sellingPrice": { "type": "number" },
+        "stockQty": { "type": "number" },
+        "description": { "type": "string", "maxLength": 300 },
+        "imageUrl": { "type": "string", "maxLength": 400 },
+        "featured": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "storeId", "branchId", "branchName", "ownerId", "sku", "name", "category", "unit", "sellingPrice", "stockQty", "description", "imageUrl", "featured", "isActive", "createdAt", "updatedAt"]
+    },
+    "OnlineOrder": {
+      "title": "OnlineOrder",
+      "description": "Customer online storefront order queued for store pickup or delivery fulfillment.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "orderNumber": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "storeId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "branchId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "branchName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ownerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "memberUids": { "type": "array", "maxLength": 20 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerPhone": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "customerEmail": { "type": "string", "maxLength": 254 },
+        "fulfillmentType": { "type": "string", "enum": ["delivery", "pickup"] },
+        "deliveryAddress": { "type": "string", "maxLength": 240 },
+        "orderNote": { "type": "string", "maxLength": 240 },
+        "paymentMethod": { "type": "string", "enum": ["cod", "transfer", "pickup_pay"] },
+        "subtotal": { "type": "number" },
+        "deliveryFee": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "itemCount": { "type": "number" },
+        "items": { "type": "array", "maxLength": 50 },
+        "status": { "type": "string", "enum": ["pending", "preparing", "ready", "fulfilled", "cancelled"] },
+        "saleId": { "type": "string", "maxLength": 128 },
+        "receiptNumber": { "type": "string", "maxLength": 64 },
+        "orderDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 16 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orderNumber", "storeId", "branchId", "branchName", "ownerId", "memberUids", "customerName", "customerPhone", "customerEmail", "fulfillmentType", "deliveryAddress", "orderNote", "paymentMethod", "subtotal", "deliveryFee", "taxAmount", "totalAmount", "itemCount", "items", "status", "saleId", "receiptNumber", "orderDate", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -766,6 +853,18 @@
     "/stores/{storeId}/alerts/{alertId}": {
       "schema": { "$ref": "#/entities/LowStockAlert" },
       "description": "Real-time low stock notifications."
+    },
+    "/stores/{storeId}/onlineOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/OnlineOrder" },
+      "description": "Online customer orders submitted via the e-commerce portal."
+    },
+    "/storefronts/{storeId}": {
+      "schema": { "$ref": "#/entities/StorefrontConfig" },
+      "description": "Public e-commerce storefront configuration for a store."
+    },
+    "/storefronts/{storeId}/catalog/{productId}": {
+      "schema": { "$ref": "#/entities/StorefrontProduct" },
+      "description": "Public e-commerce product catalog projected from inventory."
     },
     "/staffDirectory/{emailHash}": {
       "schema": { "$ref": "#/entities/StaffDirectory" },

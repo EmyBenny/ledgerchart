@@ -506,20 +506,20 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   );
 };
 
-interface ProductFormModalProps {
+export interface ProductFormModalProps {
   store: Store;
   branches: Branch[];
   defaultBranchId: string;
   product: Product | null;
   user: User;
   onClose: () => void;
-  onOfflineQueued: () => void;
+  onOfflineQueued?: () => void;
 }
 
 const QUICK_CATEGORIES = ['Groceries', 'Beverages', 'Dairy & Chilled', 'Bakery', 'Fresh Produce', 'Snacks', 'Household'];
 const QUICK_UNITS = ['pcs', 'btl', 'bag', 'pack', 'kg', 'box'];
 
-const ProductFormModal: React.FC<ProductFormModalProps> = ({
+export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   store,
   branches,
   defaultBranchId,
@@ -553,6 +553,7 @@ const ProductFormModal: React.FC<ProductFormModalProps> = ({
     try {
       const safeSku = sku.trim() || `SKU-${Date.now().toString().slice(-5)}`;
       if (product) {
+        const matchedBranch = branches.find((b) => b.id === product.branchId) || branches[0];
         await updateProductDetails(
           store.id,
           product.id,
@@ -568,7 +569,13 @@ const ProductFormModal: React.FC<ProductFormModalProps> = ({
             supplier,
             isActive: true,
           },
-          onOfflineQueued
+          onOfflineQueued,
+          {
+            store,
+            branchName: matchedBranch?.name || 'Main Branch',
+            branchId: product.branchId,
+            stockQty: product.stockQty,
+          }
         );
       } else {
         const branch = branches.find((b) => b.id === branchId) || branches[0];
@@ -866,16 +873,16 @@ const ProductFormModal: React.FC<ProductFormModalProps> = ({
   );
 };
 
-interface RestockModalProps {
+export interface RestockModalProps {
   store: Store;
   branch: Branch;
   product: Product;
   user: User;
   onClose: () => void;
-  onOfflineQueued: () => void;
+  onOfflineQueued?: () => void;
 }
 
-const RestockModal: React.FC<RestockModalProps> = ({
+export const RestockModal: React.FC<RestockModalProps> = ({
   store,
   branch,
   product,
@@ -1048,16 +1055,16 @@ const RestockModal: React.FC<RestockModalProps> = ({
   );
 };
 
-interface AdjustmentModalProps {
+export interface AdjustmentModalProps {
   store: Store;
   branch: Branch;
   product: Product;
   user: User;
   onClose: () => void;
-  onOfflineQueued: () => void;
+  onOfflineQueued?: () => void;
 }
 
-const AdjustmentModal: React.FC<AdjustmentModalProps> = ({
+export const AdjustmentModal: React.FC<AdjustmentModalProps> = ({
   store,
   branch,
   product,
