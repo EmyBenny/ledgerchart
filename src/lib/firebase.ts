@@ -1,5 +1,5 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { getApps, initializeApp, type FirebaseApp } from 'firebase/app';
+import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
 import {
   doc,
   getDocFromServer,
@@ -9,6 +9,7 @@ import {
   persistentMultipleTabManager,
   type Firestore,
 } from 'firebase/firestore';
+
 interface FirebaseAppletConfig {
   projectId: string;
   appId: string;
@@ -22,6 +23,11 @@ interface FirebaseAppletConfig {
   recaptchaSiteKey?: string;
 }
 
+function cleanEnvValue(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+}
+
 const configModules = import.meta.glob<{ default?: FirebaseAppletConfig } & FirebaseAppletConfig>(
   '../../firebase-applet-config.json',
   { eager: true }
@@ -30,40 +36,85 @@ const fileConfigModule = configModules['../../firebase-applet-config.json'];
 const fileConfig: Partial<FirebaseAppletConfig> =
   fileConfigModule?.default ?? fileConfigModule ?? {};
 
+const projectId =
+  cleanEnvValue(fileConfig.projectId) || cleanEnvValue(import.meta.env.VITE_FIREBASE_PROJECT_ID);
+const appId =
+  cleanEnvValue(fileConfig.appId) || cleanEnvValue(import.meta.env.VITE_FIREBASE_APP_ID);
+const apiKey =
+  cleanEnvValue(fileConfig.apiKey) || cleanEnvValue(import.meta.env.VITE_FIREBASE_API_KEY);
+const authDomain =
+  cleanEnvValue(fileConfig.authDomain) ||
+  cleanEnvValue(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN) ||
+  (projectId ? `${projectId}.firebaseapp.com` : '');
+const firestoreDatabaseId =
+  cleanEnvValue(fileConfig.firestoreDatabaseId) ||
+  cleanEnvValue(import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID) ||
+  '(default)';
+const storageBucket =
+  cleanEnvValue(fileConfig.storageBucket) ||
+  cleanEnvValue(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET) ||
+  (projectId ? `${projectId}.firebasestorage.app` : '');
+const messagingSenderId =
+  cleanEnvValue(fileConfig.messagingSenderId) ||
+  cleanEnvValue(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID);
+
 export const firebaseConfig: FirebaseAppletConfig = {
-  projectId: fileConfig.projectId || import.meta.env.VITE_FIREBASE_PROJECT_ID || '',
-  appId: fileConfig.appId || import.meta.env.VITE_FIREBASE_APP_ID || '',
-  apiKey: fileConfig.apiKey || import.meta.env.VITE_FIREBASE_API_KEY || '',
-  authDomain: fileConfig.authDomain || import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',
-  firestoreDatabaseId:
-    fileConfig.firestoreDatabaseId || import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || '(default)',
-  storageBucket: fileConfig.storageBucket || import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || '',
-  messagingSenderId:
-    fileConfig.messagingSenderId || import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
-  measurementId: fileConfig.measurementId || '',
-  oAuthClientId: fileConfig.oAuthClientId || '',
-  recaptchaSiteKey: fileConfig.recaptchaSiteKey || '',
+  projectId,
+  appId,
+  apiKey,
+  authDomain,
+  firestoreDatabaseId,
+  storageBucket,
+  messagingSenderId,
+  measurementId: cleanEnvValue(fileConfig.measurementId),
+  oAuthClientId: cleanEnvValue(fileConfig.oAuthClientId),
+  recaptchaSiteKey: cleanEnvValue(fileConfig.recaptchaSiteKey),
 };
 
-const app = initializeApp(firebaseConfig);
+export const missingFirebaseEnvVars: string[] = [
+  !apiKey ? 'VITE_FIREBASE_API_KEY' : '',
+  !projectId ? 'VITE_FIREBASE_PROJECT_ID' : '',
+  !appId ? 'VITE_FIREBASE_APP_ID' : '',
+  !authDomain ? 'VITE_FIREBASE_AUTH_DOMAIN' : '',
+  !messagingSenderId ? 'VITE_FIREBASE_MESSAGING_SENDER_ID' : '',
+].filter(Boolean);
 
-let dbInstance: Firestore;
-try {
-  dbInstance = initializeFirestore(
-    app,
-    {
-      localCache: persistentLocalCache({
-        tabManager: persistentMultipleTabManager(),
-      }),
-    },
-    firebaseConfig.firestoreDatabaseId
-  );
-} catch {
-  dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const isFirebaseConfigured = Boolean(apiKey && projectId && appId);
+
+let appInstance: FirebaseApp | null = null;
+let dbInstance: Firestore | null = null;
+let authInstance: Auth | null = null;
+let initErrorMessage: string | null = null;
+
+if (isFirebaseConfigured) {
+  try {
+    appInstance =
+      getApps().find((existingApp) => existingApp.name === '[DEFAULT]') ||
+      initializeApp(firebaseConfig);
+
+    try {
+      dbInstance = initializeFirestore(
+        appInstance,
+        {
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      dbInstance = getFirestore(appInstance, firebaseConfig.firestoreDatabaseId);
+    }
+
+    authInstance = getAuth(appInstance);
+  } catch (err) {
+    initErrorMessage = err instanceof Error ? err.message : String(err);
+  }
 }
 
-export const db = dbInstance;
-export const auth = getAuth(app);
+export const firebaseInitError = initErrorMessage;
+export const db = dbInstance as Firestore;
+export const auth = authInstance as Auth;
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -98,16 +149,17 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
+  const currentUser = authInstance?.currentUser ?? null;
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: currentUser?.uid,
+      email: currentUser?.email,
+      emailVerified: currentUser?.emailVerified,
+      isAnonymous: currentUser?.isAnonymous,
+      tenantId: currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -120,8 +172,11 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<boolean> {
+  if (!isFirebaseConfigured || !dbInstance) {
+    return false;
+  }
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await getDocFromServer(doc(dbInstance, 'test', 'connection'));
     return true;
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
@@ -133,4 +188,6 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
-void testConnection();
+if (isFirebaseConfigured && dbInstance) {
+  void testConnection();
+}

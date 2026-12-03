@@ -54,7 +54,15 @@ import {
   type StoreLoadStage,
 } from './components/StoreLoadingCinematic';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
-import { auth, db, handleFirestoreError, OperationType } from './lib/firebase';
+import {
+  auth,
+  db,
+  firebaseInitError,
+  handleFirestoreError,
+  isFirebaseConfigured,
+  missingFirebaseEnvVars,
+  OperationType,
+} from './lib/firebase';
 import { hashStaffEmail } from './lib/staffAuth';
 import {
   ensureUserDocuments,
@@ -1182,7 +1190,104 @@ function WorkspaceApp() {
   );
 }
 
+const ENV_VARS_GUIDE = [
+  'VITE_FIREBASE_API_KEY',
+  'VITE_FIREBASE_AUTH_DOMAIN',
+  'VITE_FIREBASE_PROJECT_ID',
+  'VITE_FIREBASE_STORAGE_BUCKET',
+  'VITE_FIREBASE_MESSAGING_SENDER_ID',
+  'VITE_FIREBASE_APP_ID',
+  'VITE_FIREBASE_FIRESTORE_DATABASE_ID',
+] as const;
+
+function FirebaseSetupNotice({
+  missingVars,
+  errorMessage,
+}: {
+  missingVars: string[];
+  errorMessage: string | null;
+}) {
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
+      <div className="w-full max-w-xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 space-y-5">
+        <div className="space-y-2">
+          <p className="text-xs font-semibold uppercase tracking-wide text-teal-700 dark:text-teal-400">
+            LedgerCart · Deployment Setup
+          </p>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+            Connect Firebase Environment Variables
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            This deployment does not have a bundled{' '}
+            <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">
+              firebase-applet-config.json
+            </code>{' '}
+            file yet, so it needs your Firebase Web App environment variables configured on your hosting provider.
+          </p>
+        </div>
+
+        {errorMessage && (
+          <div className="rounded-lg border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 px-4 py-3 text-xs font-mono text-rose-700 dark:text-rose-300 break-words">
+            {errorMessage}
+          </div>
+        )}
+
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-4 space-y-2.5">
+          <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+            Required Environment Variables ({missingVars.length > 0 ? `${missingVars.length} missing` : 'Check values'}):
+          </p>
+          <ul className="grid grid-cols-1 gap-1.5 text-xs font-mono">
+            {ENV_VARS_GUIDE.map((envKey) => {
+              const isMissing = missingVars.includes(envKey);
+              return (
+                <li
+                  key={envKey}
+                  className="flex items-center justify-between rounded-md px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                >
+                  <span className="truncate">{envKey}</span>
+                  <span
+                    className={`text-[11px] font-sans font-semibold ml-2 shrink-0 ${
+                      isMissing
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : 'text-emerald-700 dark:text-emerald-400'
+                    }`}
+                  >
+                    {isMissing ? 'Missing' : 'Optional / Set'}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+
+        <ol className="space-y-2 text-xs text-slate-600 dark:text-slate-300 list-decimal list-inside leading-relaxed">
+          <li>
+            Copy your Web App SDK values from <strong>Firebase Console → Project settings → General → Your apps</strong> (and your Firestore database ID from <strong>Firestore Database</strong>).
+          </li>
+          <li>
+            In <strong>Vercel → Project → Settings → Environment Variables</strong>, add the variables above (without wrapping quotes).
+          </li>
+          <li>
+            Redeploy in Vercel so Vite bundles the new values, and add your Vercel domain under <strong>Firebase Console → Authentication → Settings → Authorized domains</strong>.
+          </li>
+        </ol>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
+  if (!isFirebaseConfigured || firebaseInitError) {
+    return (
+      <ErrorBoundary>
+        <FirebaseSetupNotice
+          missingVars={missingFirebaseEnvVars}
+          errorMessage={firebaseInitError}
+        />
+      </ErrorBoundary>
+    );
+  }
+
   return (
     <ErrorBoundary>
       <WorkspaceApp />
