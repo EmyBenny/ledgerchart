@@ -57,11 +57,14 @@ import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   auth,
   db,
+  firebaseConfigDiagnostic,
   firebaseInitError,
   handleFirestoreError,
+  invalidFirebaseEnvVars,
   isFirebaseConfigured,
   missingFirebaseEnvVars,
   OperationType,
+  usingDefaultFirebaseEnvVars,
 } from './lib/firebase';
 import { hashStaffEmail } from './lib/staffAuth';
 import {
@@ -1202,9 +1205,15 @@ const ENV_VARS_GUIDE = [
 
 function FirebaseSetupNotice({
   missingVars,
+  invalidVars,
+  usingDefaultVars,
+  diagnostic,
   errorMessage,
 }: {
   missingVars: string[];
+  invalidVars: string[];
+  usingDefaultVars: string[];
+  diagnostic: string | null;
   errorMessage: string | null;
 }) {
   return (
@@ -1226,33 +1235,51 @@ function FirebaseSetupNotice({
           </p>
         </div>
 
-        {errorMessage && (
-          <div className="rounded-lg border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 px-4 py-3 text-xs font-mono text-rose-700 dark:text-rose-300 break-words">
-            {errorMessage}
+        {(errorMessage || diagnostic) && (
+          <div className="rounded-lg border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 px-4 py-3 text-xs text-rose-700 dark:text-rose-300 space-y-1.5 break-words">
+            {errorMessage && <p className="font-mono">{errorMessage}</p>}
+            {diagnostic && <p className="font-sans font-medium">{diagnostic}</p>}
           </div>
         )}
 
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-4 space-y-2.5">
           <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-            Required Environment Variables ({missingVars.length > 0 ? `${missingVars.length} missing` : 'Check values'}):
+            Required Environment Variables (
+            {missingVars.length > 0
+              ? `${missingVars.length} missing`
+              : invalidVars.length > 0
+                ? `${invalidVars.length} invalid`
+                : 'Check values'}
+            ):
           </p>
           <ul className="grid grid-cols-1 gap-1.5 text-xs font-mono">
             {ENV_VARS_GUIDE.map((envKey) => {
               const isMissing = missingVars.includes(envKey);
+              const isInvalid = invalidVars.includes(envKey);
+              const isUsingDefault = !isMissing && !isInvalid && usingDefaultVars.includes(envKey);
+              const statusLabel = isMissing
+                ? 'Missing'
+                : isInvalid
+                  ? 'Invalid value'
+                  : isUsingDefault
+                    ? 'Using default'
+                    : 'Set';
+              const statusColor = isMissing
+                ? 'text-amber-700 dark:text-amber-400'
+                : isInvalid
+                  ? 'text-rose-700 dark:text-rose-400'
+                  : isUsingDefault
+                    ? 'text-slate-600 dark:text-slate-400'
+                    : 'text-emerald-700 dark:text-emerald-400';
+
               return (
                 <li
                   key={envKey}
                   className="flex items-center justify-between rounded-md px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
                 >
                   <span className="truncate">{envKey}</span>
-                  <span
-                    className={`text-[11px] font-sans font-semibold ml-2 shrink-0 ${
-                      isMissing
-                        ? 'text-amber-700 dark:text-amber-400'
-                        : 'text-emerald-700 dark:text-emerald-400'
-                    }`}
-                  >
-                    {isMissing ? 'Missing' : 'Optional / Set'}
+                  <span className={`text-[11px] font-sans font-semibold ml-2 shrink-0 ${statusColor}`}>
+                    {statusLabel}
                   </span>
                 </li>
               );
@@ -1277,11 +1304,14 @@ function FirebaseSetupNotice({
 }
 
 export default function App() {
-  if (!isFirebaseConfigured || firebaseInitError) {
+  if (!isFirebaseConfigured || firebaseInitError || invalidFirebaseEnvVars.length > 0) {
     return (
       <ErrorBoundary>
         <FirebaseSetupNotice
           missingVars={missingFirebaseEnvVars}
+          invalidVars={invalidFirebaseEnvVars}
+          usingDefaultVars={usingDefaultFirebaseEnvVars}
+          diagnostic={firebaseConfigDiagnostic}
           errorMessage={firebaseInitError}
         />
       </ErrorBoundary>

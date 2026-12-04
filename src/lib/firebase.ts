@@ -25,7 +25,14 @@ interface FirebaseAppletConfig {
 
 function cleanEnvValue(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return raw.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+  let value = raw.trim();
+  value = value.replace(
+    /^(?:["']?(?:apiKey|authDomain|projectId|storageBucket|messagingSenderId|appId|firestoreDatabaseId|VITE_FIREBASE_[A-Z0-9_]+)["']?\s*[:=]\s*)/i,
+    ''
+  );
+  value = value.trim().replace(/[,;]+$/, '').trim();
+  value = value.replace(/^(['"])(.*)\1$/, '$2').trim();
+  return value;
 }
 
 const configModules = import.meta.glob<{ default?: FirebaseAppletConfig } & FirebaseAppletConfig>(
@@ -36,24 +43,24 @@ const fileConfigModule = configModules['../../firebase-applet-config.json'];
 const fileConfig: Partial<FirebaseAppletConfig> =
   fileConfigModule?.default ?? fileConfigModule ?? {};
 
+const rawAuthDomain =
+  cleanEnvValue(fileConfig.authDomain) || cleanEnvValue(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN);
+const rawFirestoreDbId =
+  cleanEnvValue(fileConfig.firestoreDatabaseId) ||
+  cleanEnvValue(import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID);
+const rawStorageBucket =
+  cleanEnvValue(fileConfig.storageBucket) ||
+  cleanEnvValue(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET);
+
 const projectId =
   cleanEnvValue(fileConfig.projectId) || cleanEnvValue(import.meta.env.VITE_FIREBASE_PROJECT_ID);
 const appId =
   cleanEnvValue(fileConfig.appId) || cleanEnvValue(import.meta.env.VITE_FIREBASE_APP_ID);
 const apiKey =
   cleanEnvValue(fileConfig.apiKey) || cleanEnvValue(import.meta.env.VITE_FIREBASE_API_KEY);
-const authDomain =
-  cleanEnvValue(fileConfig.authDomain) ||
-  cleanEnvValue(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN) ||
-  (projectId ? `${projectId}.firebaseapp.com` : '');
-const firestoreDatabaseId =
-  cleanEnvValue(fileConfig.firestoreDatabaseId) ||
-  cleanEnvValue(import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID) ||
-  '(default)';
-const storageBucket =
-  cleanEnvValue(fileConfig.storageBucket) ||
-  cleanEnvValue(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET) ||
-  (projectId ? `${projectId}.firebasestorage.app` : '');
+const authDomain = rawAuthDomain || (projectId ? `${projectId}.firebaseapp.com` : '');
+const firestoreDatabaseId = rawFirestoreDbId || '(default)';
+const storageBucket = rawStorageBucket || (projectId ? `${projectId}.firebasestorage.app` : '');
 const messagingSenderId =
   cleanEnvValue(fileConfig.messagingSenderId) ||
   cleanEnvValue(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID);
@@ -77,6 +84,11 @@ export const missingFirebaseEnvVars: string[] = [
   !appId ? 'VITE_FIREBASE_APP_ID' : '',
   !authDomain ? 'VITE_FIREBASE_AUTH_DOMAIN' : '',
   !messagingSenderId ? 'VITE_FIREBASE_MESSAGING_SENDER_ID' : '',
+].filter(Boolean);
+
+export const usingDefaultFirebaseEnvVars: string[] = [
+  !rawStorageBucket ? 'VITE_FIREBASE_STORAGE_BUCKET' : '',
+  !rawFirestoreDbId ? 'VITE_FIREBASE_FIRESTORE_DATABASE_ID' : '',
 ].filter(Boolean);
 
 export const isFirebaseConfigured = Boolean(apiKey && projectId && appId);
@@ -111,6 +123,41 @@ if (isFirebaseConfigured) {
     initErrorMessage = err instanceof Error ? err.message : String(err);
   }
 }
+
+const apiKeyLooksInvalid = Boolean(
+  apiKey &&
+    (!apiKey.startsWith('AIza') ||
+      apiKey.includes(':') ||
+      /["'\s,;]/.test(apiKey) ||
+      initErrorMessage?.includes('invalid-api-key'))
+);
+
+export const invalidFirebaseEnvVars: string[] = [
+  apiKeyLooksInvalid ? 'VITE_FIREBASE_API_KEY' : '',
+  rawAuthDomain && (rawAuthDomain.includes('://') || /\s/.test(rawAuthDomain))
+    ? 'VITE_FIREBASE_AUTH_DOMAIN'
+    : '',
+  projectId && /[\s:/]/.test(projectId) ? 'VITE_FIREBASE_PROJECT_ID' : '',
+  messagingSenderId && !/^\d+$/.test(messagingSenderId)
+    ? 'VITE_FIREBASE_MESSAGING_SENDER_ID'
+    : '',
+  appId && !/^\d+:\d+:(web|android|ios):[a-zA-Z0-9]+$/.test(appId)
+    ? 'VITE_FIREBASE_APP_ID'
+    : '',
+  rawFirestoreDbId && /[\s/]/.test(rawFirestoreDbId)
+    ? 'VITE_FIREBASE_FIRESTORE_DATABASE_ID'
+    : '',
+].filter(Boolean);
+
+export const firebaseConfigDiagnostic: string | null = apiKey
+  ? apiKey.includes(':')
+    ? 'VITE_FIREBASE_API_KEY contains ":" — make sure you did not paste the App ID (1:...) or include "apiKey":.'
+    : !apiKey.startsWith('AIza')
+      ? 'VITE_FIREBASE_API_KEY should start with "AIza" (without quotes, spaces, or commas).'
+      : initErrorMessage?.includes('invalid-api-key')
+        ? 'Firebase rejected VITE_FIREBASE_API_KEY. Copy only the raw AIza... key from Firebase Console → Project settings → General → Your apps.'
+        : null
+  : null;
 
 export const firebaseInitError = initErrorMessage;
 export const db = dbInstance as Firestore;
