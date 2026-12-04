@@ -34,6 +34,7 @@ interface AdminPortalViewProps {
   activeStore: Store;
   branches: Branch[];
   products: Product[];
+  inventoryReady?: boolean;
   storefront: StorefrontConfig | null;
   onlineOrders: OnlineOrder[];
   staff: StaffMember[];
@@ -56,6 +57,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   activeStore,
   branches,
   products,
+  inventoryReady = true,
   storefront,
   onlineOrders,
   staff,
@@ -259,6 +261,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
             store={activeStore}
             branches={branches}
             products={products}
+            inventoryReady={inventoryReady}
             storefront={storefront}
             onlineOrders={onlineOrders}
             user={user}

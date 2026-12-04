@@ -46,6 +46,7 @@ interface OnlineStorePortalViewProps {
   store: Store;
   branches: Branch[];
   products: Product[];
+  inventoryReady?: boolean;
   storefront: StorefrontConfig | null;
   onlineOrders: OnlineOrder[];
   user: User;
@@ -58,6 +59,7 @@ export const OnlineStorePortalView: React.FC<OnlineStorePortalViewProps> = ({
   store,
   branches,
   products,
+  inventoryReady = true,
   storefront,
   onlineOrders,
   user,
@@ -141,9 +143,9 @@ export const OnlineStorePortalView: React.FC<OnlineStorePortalViewProps> = ({
 
   // Automatically ensure every in-stock inventory item is mirrored into the Online Store catalog
   useEffect(() => {
-    if (branches.length === 0) return;
+    if (!inventoryReady || branches.length === 0) return;
     void syncAllInventoryToStorefrontBestEffort(store, branches, products);
-  }, [store, branches, products]);
+  }, [store, branches, products, inventoryReady]);
 
   const pendingOrdersCount = useMemo(
     () => onlineOrders.filter((o) => o.status === 'pending' || o.status === 'preparing' || o.status === 'ready').length,

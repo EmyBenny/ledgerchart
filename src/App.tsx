@@ -141,7 +141,9 @@ function WorkspaceApp() {
   const [introComplete, setIntroComplete] = useState(false);
 
   const [branches, setBranches] = useState<Branch[]>([]);
+  const [branchesLoaded, setBranchesLoaded] = useState(false);
   const [products, setProducts] = useState<Product[]>([]);
+  const [productsLoaded, setProductsLoaded] = useState(false);
   const [sales, setSales] = useState<Sale[]>([]);
   const [movements, setMovements] = useState<StockMovement[]>([]);
   const [alerts, setAlerts] = useState<LowStockAlert[]>([]);
@@ -402,7 +404,9 @@ function WorkspaceApp() {
   useEffect(() => {
     if (!securityLoaded || !user || !activeStore || mfaRequired) {
       setBranches([]);
+      setBranchesLoaded(false);
       setProducts([]);
+      setProductsLoaded(false);
       setSales([]);
       setMovements([]);
       setAlerts([]);
@@ -415,10 +419,15 @@ function WorkspaceApp() {
 
     const sid = activeStore.id;
     const uid = user.uid;
+    setBranchesLoaded(false);
+    setProductsLoaded(false);
 
     const unsubBranches = onSnapshot(
       query(collection(db, 'stores', sid, 'branches'), where('memberUids', 'array-contains', uid)),
-      (snap) => setBranches(snap.docs.map((d) => d.data() as Branch)),
+      (snap) => {
+        setBranches(snap.docs.map((d) => d.data() as Branch));
+        setBranchesLoaded(true);
+      },
       (err) => reportAsyncFirestoreError(err, OperationType.LIST, `stores/${sid}/branches`)
     );
 
@@ -428,6 +437,7 @@ function WorkspaceApp() {
         const list = snap.docs.map((d) => d.data() as Product);
         list.sort((a, b) => a.name.localeCompare(b.name));
         setProducts(list);
+        setProductsLoaded(true);
       },
       (err) => reportAsyncFirestoreError(err, OperationType.LIST, `stores/${sid}/products`)
     );
@@ -528,7 +538,7 @@ function WorkspaceApp() {
   // Automatically sync all active in-stock Inventory/Admin goods into the Online Store catalog
   useEffect(() => {
     if (!user || !activeStore || !securityLoaded || mfaRequired) return;
-    if (branches.length === 0) return;
+    if (!branchesLoaded || !productsLoaded || branches.length === 0) return;
     const isOwner = activeStore.ownerId === user.uid;
     const staffEntry = staff.find((s) => s.uid === user.uid);
     const isManager =
@@ -539,7 +549,18 @@ function WorkspaceApp() {
     if (isOwner || isManager) {
       void syncAllInventoryToStorefrontBestEffort(activeStore, branches, products);
     }
-  }, [user, activeStore, securityLoaded, mfaRequired, branches, products, staff, staffDirEntry]);
+  }, [
+    user,
+    activeStore,
+    securityLoaded,
+    mfaRequired,
+    branchesLoaded,
+    productsLoaded,
+    branches,
+    products,
+    staff,
+    staffDirEntry,
+  ]);
 
   const currentStaffRecord = useMemo(() => {
     if (!user) return null;
@@ -765,6 +786,7 @@ function WorkspaceApp() {
           activeStore={activeStore}
           branches={branches}
           products={products}
+          inventoryReady={branchesLoaded && productsLoaded}
           storefront={storefront}
           onlineOrders={onlineOrders}
           staff={staff}
