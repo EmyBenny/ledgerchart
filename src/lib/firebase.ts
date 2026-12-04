@@ -91,6 +91,8 @@ export const usingDefaultFirebaseEnvVars: string[] = [
   !rawFirestoreDbId ? 'VITE_FIREBASE_FIRESTORE_DATABASE_ID' : '',
 ].filter(Boolean);
 
+export const isUsingDefaultFirestoreDb = !rawFirestoreDbId;
+
 export const isFirebaseConfigured = Boolean(apiKey && projectId && appId);
 
 let appInstance: FirebaseApp | null = null;

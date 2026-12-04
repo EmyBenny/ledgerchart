@@ -231,11 +231,7 @@ export async function syncAllInventoryToStorefrontBestEffort(
 
       const branchNameById = new Map(branches.map((b) => [b.id, b.name]));
       const existingCatSnap = await getDocs(
-        query(
-          collection(db, 'storefronts', store.id, 'catalog'),
-          where('storeId', '==', store.id),
-          where('isActive', '==', true)
-        )
+        query(collection(db, 'storefronts', store.id, 'catalog'), where('storeId', '==', store.id))
       ).catch(() => null);
       const existingCatMap = new Map<string, StorefrontProduct>();
       existingCatSnap?.forEach((d) => {
@@ -315,11 +311,25 @@ export async function syncAllInventoryToStorefrontBestEffort(
             batch.set(catRef, catDoc);
           }
         });
-        await batch.commit();
+        try {
+          await batch.commit();
+        } catch {
+          await Promise.all(
+            chunk.map((p) => {
+              const branchName = clampStr(
+                branchNameById.get(p.branchId) || 'Main Branch',
+                LIMITS.NAME_MAX
+              );
+              return upsertStorefrontProductBestEffort(store, branchName, p, { branches });
+            })
+          );
+        }
       }
 
       const activeIds = new Set(activeProducts.map((p) => p.id));
-      const staleIds = Array.from(existingCatMap.keys()).filter((id) => !activeIds.has(id));
+      const staleIds = Array.from(existingCatMap.entries())
+        .filter(([id, cat]) => !activeIds.has(id) && (!allProductIds.has(id) || cat.isActive || cat.stockQty > 0))
+        .map(([id]) => id);
       for (let i = 0; i < staleIds.length; i += 350) {
         const batch = writeBatch(db);
         staleIds.slice(i, i + 350).forEach((staleId) => {
@@ -785,6 +795,7 @@ export async function updateProductDetails(
     const catSnap = await getDoc(catRef);
     if (catSnap.exists()) {
       const prev = catSnap.data() as StorefrontProduct;
+      const prevQty = Math.max(0, Number(prev.stockQty) || 0);
       await updateDoc(catRef, {
         sku: clampStr(input.sku, LIMITS.SKU_MAX),
         name: clampStr(input.name, LIMITS.PRODUCT_NAME_MAX),
@@ -792,7 +803,7 @@ export async function updateProductDetails(
         unit: clampStr(input.unit, LIMITS.UNIT_MAX),
         sellingPrice: Math.max(0, Number(input.sellingPrice) || 0),
         imageUrl: clampStr(prev.imageUrl || resolveProductImage(input.category, input.name), 400),
-        isActive: input.isActive,
+        isActive: input.isActive && prevQty > 0,
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -1873,11 +1884,7 @@ export async function saveStorefrontAndSyncCatalog(
 
   // Sync all store products to the public storefront catalog projection
   const existingCatalogSnap = await getDocs(
-    query(
-      collection(db, 'storefronts', store.id, 'catalog'),
-      where('storeId', '==', store.id),
-      where('isActive', '==', true)
-    )
+    query(collection(db, 'storefronts', store.id, 'catalog'), where('storeId', '==', store.id))
   ).catch(() => null);
   const existingCatMap = new Map<string, StorefrontProduct>();
   existingCatalogSnap?.forEach((d) => {
@@ -1953,7 +1960,9 @@ export async function saveStorefrontAndSyncCatalog(
   }
 
   const activeIds = new Set(activeProducts.map((p) => p.id));
-  const staleIds = Array.from(existingCatMap.keys()).filter((id) => !activeIds.has(id));
+  const staleIds = Array.from(existingCatMap.entries())
+    .filter(([id, cat]) => !activeIds.has(id) && (!allProductIds.has(id) || cat.isActive || cat.stockQty > 0))
+    .map(([id]) => id);
   for (let i = 0; i < staleIds.length; i += 350) {
     const batch = writeBatch(db);
     staleIds.slice(i, i + 350).forEach((staleId) => {

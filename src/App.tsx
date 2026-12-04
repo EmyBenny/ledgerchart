@@ -97,17 +97,24 @@ function readInitialRoute(): { portal: AppPortal; shopStoreId: string | null } {
   if (typeof window === 'undefined') {
     return { portal: 'store', shopStoreId: null };
   }
+  const path = window.location.pathname.replace(/\/+$/, '').toLowerCase() || '/';
   const params = new URLSearchParams(window.location.search);
   const rawShop = params.get('shop')?.trim() || '';
   const validShop = rawShop && ID_REGEX.test(rawShop) && rawShop.length <= 128 ? rawShop : null;
   if (validShop) {
     return { portal: 'store', shopStoreId: validShop };
   }
+  if (path === '/adminportal' || path === '/admin') {
+    return { portal: 'admin', shopStoreId: null };
+  }
+  if (path === '/ladgercartportal' || path === '/ledgercartportal' || path === '/ledgercart') {
+    return { portal: 'ledgercart', shopStoreId: null };
+  }
   const rawPortal = params.get('portal')?.trim().toLowerCase();
   if (rawPortal === 'admin') {
     return { portal: 'admin', shopStoreId: null };
   }
-  if (rawPortal === 'ledgercart') {
+  if (rawPortal === 'ledgercart' || rawPortal === 'ladgercart') {
     return { portal: 'ledgercart', shopStoreId: null };
   }
   return { portal: 'store', shopStoreId: null };
@@ -174,12 +181,15 @@ function WorkspaceApp() {
       const url = new URL(window.location.href);
       url.searchParams.delete('shop');
       url.searchParams.delete('portal');
-      if (nextPortal === 'store') {
+      if (nextPortal === 'admin') {
+        url.pathname = '/adminportal';
+      } else if (nextPortal === 'ledgercart') {
+        url.pathname = '/ladgercartportal';
+      } else {
+        url.pathname = '/';
         if (resolvedShop) {
           url.searchParams.set('shop', resolvedShop);
         }
-      } else {
-        url.searchParams.set('portal', nextPortal);
       }
       window.history.pushState({}, '', url.toString());
     }
@@ -633,7 +643,7 @@ function WorkspaceApp() {
     return () => window.clearTimeout(timer);
   }, [readyForOpening, introComplete, prefersReducedMotion]);
 
-  // PORTAL 1: Online Store (Home Landing Page of the App)
+  // PORTAL 1: Online Store (Dedicated Public Storefront at /)
   if (activePortal === 'store' && !previewStorefront) {
     return (
       <CustomerStorefrontPage
@@ -642,8 +652,6 @@ function WorkspaceApp() {
         isMerchantPreview={false}
         darkMode={darkMode}
         onToggleDarkMode={() => setDarkMode((prev) => !prev)}
-        onGoToAdminPortal={() => navigateToPortal('admin')}
-        onGoToLedgerCartPortal={() => navigateToPortal('ledgercart')}
       />
     );
   }

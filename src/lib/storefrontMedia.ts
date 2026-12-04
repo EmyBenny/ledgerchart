@@ -42,8 +42,9 @@ export function isSafeImageSrc(src: string): boolean {
 }
 
 export function buildPublicShopUrl(storeId: string): string {
-  if (typeof window === 'undefined') return `?shop=${encodeURIComponent(storeId)}`;
+  if (typeof window === 'undefined') return `/?shop=${encodeURIComponent(storeId)}`;
   const url = new URL(window.location.href);
+  url.pathname = '/';
   url.search = '';
   url.hash = '';
   url.searchParams.set('shop', storeId);

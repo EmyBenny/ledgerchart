@@ -877,7 +877,11 @@ service cloud.firestore {
           isAdmin() ||
           (resource != null && existing().isActive == true && storefrontExists(storeId) && getStorefront(storeId).isPublished == true)
         );
-        allow list: if resource.data.storeId == storeId && resource.data.isActive == true;
+        allow list: if resource.data.storeId == storeId && (
+          resource.data.isActive == true ||
+          isStoreMember(storeId) ||
+          isAdmin()
+        );
         allow create: if isSignedIn() && isValidId(storeId) && isValidId(productId) &&
           isValidStorefrontProduct(incoming()) &&
           incoming().id == productId &&
