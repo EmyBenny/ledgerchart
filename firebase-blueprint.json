@@ -738,6 +738,8 @@
         "tagline": { "type": "string", "maxLength": 180 },
         "heroHeadline": { "type": "string", "minLength": 1, "maxLength": 160 },
         "heroSubtitle": { "type": "string", "maxLength": 320 },
+        "heroCtaText": { "type": "string", "maxLength": 40 },
+        "heroImages": { "type": "array", "maxLength": 5 },
         "currency": { "type": "string", "minLength": 1, "maxLength": 10 },
         "taxRate": { "type": "number" },
         "deliveryFee": { "type": "number" },
@@ -811,6 +813,23 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "orderNumber", "storeId", "branchId", "branchName", "ownerId", "memberUids", "customerName", "customerPhone", "customerEmail", "fulfillmentType", "deliveryAddress", "orderNote", "paymentMethod", "subtotal", "deliveryFee", "taxAmount", "totalAmount", "itemCount", "items", "status", "saleId", "receiptNumber", "orderDate", "createdAt", "updatedAt"]
+    },
+    "StoreNotificationSettings": {
+      "title": "StoreNotificationSettings",
+      "description": "Private owner/manager email, push, and sound notification preferences for incoming online orders.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "storeId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "ownerId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "adminAlertEmail": { "type": "string", "maxLength": 254 },
+        "emailAlertsEnabled": { "type": "boolean" },
+        "pushAlertsEnabled": { "type": "boolean" },
+        "soundAlertsEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "storeId", "ownerId", "adminAlertEmail", "emailAlertsEnabled", "pushAlertsEnabled", "soundAlertsEnabled", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -857,6 +876,10 @@
     "/stores/{storeId}/onlineOrders/{orderId}": {
       "schema": { "$ref": "#/entities/OnlineOrder" },
       "description": "Online customer orders submitted via the e-commerce portal."
+    },
+    "/stores/{storeId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreNotificationSettings" },
+      "description": "Private admin email and push notification settings for a store."
     },
     "/storefronts/{storeId}": {
       "schema": { "$ref": "#/entities/StorefrontConfig" },

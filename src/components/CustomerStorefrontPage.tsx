@@ -9,13 +9,19 @@ import {
 import {
   ArrowLeft,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Copy,
+  ExternalLink,
+  Landmark,
   MapPin,
+  MessageCircle,
   Minus,
   Moon,
   Package,
   Plus,
   Search,
+  Send,
   ShoppingBag,
   Store as StoreIcon,
   Sun,
@@ -27,7 +33,13 @@ import { db, isUsingDefaultFirestoreDb } from '../lib/firebase';
 import { submitOnlineOrder } from '../lib/storeOperations';
 import {
   buildPublicShopUrl,
+  buildWhatsAppChatUrl,
+  DEFAULT_BANK_ACCOUNT,
+  DEFAULT_BANK_TRANSFER_INSTRUCTIONS,
+  isLegacyOrDefaultBankInstructions,
+  resolveHeroImages,
   resolveProductImage,
+  STORE_WHATSAPP_NUMBER_DISPLAY,
   STOREFRONT_HERO_IMAGE,
 } from '../lib/storefrontMedia';
 import {
@@ -88,6 +100,93 @@ const CatalogImage: React.FC<CatalogImageProps> = ({
   );
 };
 
+interface HeroMediaCarouselProps {
+  images: string[];
+  altPrefix: string;
+}
+
+const HeroMediaCarousel: React.FC<HeroMediaCarouselProps> = ({ images, altPrefix }) => {
+  const safeImages = images.length > 0 ? images : [STOREFRONT_HERO_IMAGE];
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [paused, setPaused] = useState(false);
+  const [failedSrcs, setFailedSrcs] = useState<Record<string, true>>({});
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [safeImages.length]);
+
+  useEffect(() => {
+    if (safeImages.length <= 1 || paused) return;
+    const timer = window.setInterval(() => {
+      setActiveIndex((prev) => (prev + 1) % safeImages.length);
+    }, 5500);
+    return () => window.clearInterval(timer);
+  }, [safeImages.length, paused]);
+
+  const currentIdx = activeIndex >= safeImages.length ? 0 : activeIndex;
+  const rawSrc = safeImages[currentIdx] || STOREFRONT_HERO_IMAGE;
+  const displaySrc = failedSrcs[rawSrc] ? STOREFRONT_HERO_IMAGE : rawSrc;
+
+  return (
+    <div
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      className="relative aspect-[16/10] lg:aspect-auto lg:h-full min-h-[260px] rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800 group"
+    >
+      <img
+        key={`${currentIdx}-${displaySrc.slice(0, 64)}`}
+        src={displaySrc}
+        alt={`${altPrefix} showcase ${currentIdx + 1}`}
+        referrerPolicy="no-referrer"
+        onError={() => setFailedSrcs((prev) => ({ ...prev, [rawSrc]: true }))}
+        className="w-full h-full object-cover transition-opacity duration-300"
+      />
+
+      {safeImages.length > 1 && (
+        <>
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/50 via-black/15 to-transparent" />
+
+          <button
+            type="button"
+            onClick={() =>
+              setActiveIndex((prev) => (prev - 1 + safeImages.length) % safeImages.length)
+            }
+            aria-label="Previous hero image"
+            className="absolute left-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/90 dark:bg-slate-900/90 text-slate-900 dark:text-slate-100 shadow-md flex items-center justify-center opacity-85 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity hover:bg-white cursor-pointer"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveIndex((prev) => (prev + 1) % safeImages.length)}
+            aria-label="Next hero image"
+            className="absolute right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/90 dark:bg-slate-900/90 text-slate-900 dark:text-slate-100 shadow-md flex items-center justify-center opacity-85 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity hover:bg-white cursor-pointer"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5">
+            {safeImages.map((img, idx) => (
+              <button
+                key={`${idx}-${img.slice(0, 24)}`}
+                type="button"
+                onClick={() => setActiveIndex(idx)}
+                aria-label={`View hero image ${idx + 1}`}
+                className={`h-2 rounded-full transition-all cursor-pointer ${
+                  idx === currentIdx
+                    ? 'w-6 bg-white'
+                    : 'w-2 bg-white/60 hover:bg-white/90'
+                }`}
+              />
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+};
+
 export const CustomerStorefrontPage: React.FC<CustomerStorefrontPageProps> = ({
   storeId = null,
   preferredStoreId = null,
@@ -117,6 +216,9 @@ export const CustomerStorefrontPage: React.FC<CustomerStorefrontPageProps> = ({
   const [cart, setCart] = useState<{ item: StorefrontProduct; quantity: number }[]>([]);
   const [bagOpen, setBagOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedAccount, setCopiedAccount] = useState(false);
+  const [whatsAppChatOpen, setWhatsAppChatOpen] = useState(false);
+  const [whatsAppMessage, setWhatsAppMessage] = useState('');
 
   // Checkout State
   const [fulfillmentType, setFulfillmentType] = useState<'delivery' | 'pickup'>('delivery');
@@ -126,7 +228,7 @@ export const CustomerStorefrontPage: React.FC<CustomerStorefrontPageProps> = ({
   const [customerEmail, setCustomerEmail] = useState('');
   const [deliveryAddress, setDeliveryAddress] = useState('');
   const [orderNote, setOrderNote] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<OnlinePaymentMethod>('cod');
+  const [paymentMethod, setPaymentMethod] = useState<OnlinePaymentMethod>('transfer');
   const [submittingOrder, setSubmittingOrder] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [confirmedOrder, setConfirmedOrder] = useState<OnlineOrder | null>(null);
@@ -303,10 +405,9 @@ export const CustomerStorefrontPage: React.FC<CustomerStorefrontPageProps> = ({
     if (!storefront) return;
     if (!storefront.deliveryEnabled && storefront.pickupEnabled) {
       setFulfillmentType('pickup');
-      setPaymentMethod('pickup_pay');
     } else if (storefront.deliveryEnabled && !storefront.pickupEnabled) {
       setFulfillmentType('delivery');
-      setPaymentMethod((prev) => (prev === 'pickup_pay' ? 'cod' : prev));
+      setPaymentMethod('transfer');
     }
     if (!pickupBranchId && storefront.pickupBranches.length > 0) {
       setPickupBranchId(storefront.pickupBranches[0].id);
@@ -409,6 +510,23 @@ export const CustomerStorefrontPage: React.FC<CustomerStorefrontPageProps> = ({
     }
   };
 
+  const handleCopyAccountNumber = async () => {
+    try {
+      await navigator.clipboard.writeText(DEFAULT_BANK_ACCOUNT.accountNumber);
+      setCopiedAccount(true);
+      window.setTimeout(() => setCopiedAccount(false), 2000);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
+
+  const usesDefaultBankAccount = isLegacyOrDefaultBankInstructions(
+    storefront?.bankTransferInstructions
+  );
+  const effectiveBankInstructions = usesDefaultBankAccount
+    ? DEFAULT_BANK_TRANSFER_INSTRUCTIONS
+    : storefront!.bankTransferInstructions.trim();
+
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!storefront || cart.length === 0) return;
@@ -439,7 +557,7 @@ export const CustomerStorefrontPage: React.FC<CustomerStorefrontPageProps> = ({
         branchName: fallbackBranchName,
         deliveryAddress: deliveryAddress.trim(),
         orderNote: orderNote.trim(),
-        paymentMethod,
+        paymentMethod: fulfillmentType === 'delivery' ? 'transfer' : paymentMethod,
       });
 
       setConfirmedOrder(created);
@@ -649,7 +767,7 @@ export const CustomerStorefrontPage: React.FC<CustomerStorefrontPageProps> = ({
                     href="#catalog"
                     className="inline-flex items-center justify-center rounded-lg bg-teal-700 px-6 py-3 text-sm font-semibold text-white hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0"
                   >
-                    Browse Catalog
+                    {storefront!.heroCtaText?.trim() || 'Browse Catalog'}
                   </a>
                   <span className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
                     {storefront!.deliveryEnabled && storefront!.freeDeliveryThreshold > 0
@@ -662,14 +780,10 @@ export const CustomerStorefrontPage: React.FC<CustomerStorefrontPageProps> = ({
               </div>
 
               <div className="lg:col-span-6">
-                <div className="aspect-[16/10] lg:aspect-auto lg:h-full min-h-[260px] rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800">
-                  <img
-                    src={STOREFRONT_HERO_IMAGE}
-                    alt={`${storefront!.storeName} curated market showcase`}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
-                </div>
+                <HeroMediaCarousel
+                  images={resolveHeroImages(storefront)}
+                  altPrefix={storefront!.storeName}
+                />
               </div>
             </div>
           </section>
@@ -905,11 +1019,14 @@ export const CustomerStorefrontPage: React.FC<CustomerStorefrontPageProps> = ({
 
               <div className="space-y-2">
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Flexible Checkout Options
+                  Bank Transfer &amp; Proof of Payment
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  Pay on delivery, settle via bank transfer, or pay at the counter upon store pickup.
-                  Every order confirms live store availability and generates an order reference.
+                  Pay via bank transfer to {DEFAULT_BANK_ACCOUNT.bankName} (
+                  <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                    {DEFAULT_BANK_ACCOUNT.accountNumber}
+                  </span>{' '}
+                  · {DEFAULT_BANK_ACCOUNT.accountName}). Company account details are shown immediately once you place your order — send your payment receipt on WhatsApp ({STORE_WHATSAPP_NUMBER_DISPLAY}).
                 </p>
               </div>
             </div>
@@ -1067,17 +1184,95 @@ export const CustomerStorefrontPage: React.FC<CustomerStorefrontPageProps> = ({
 
             {confirmedOrder ? (
               <div className="p-6 flex-1 overflow-y-auto space-y-5">
-                <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/70 dark:bg-emerald-950/30 p-5 space-y-2">
+                <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 space-y-1.5">
                   <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400 font-semibold text-sm">
                     <CheckCircle2 className="w-5 h-5" />
-                    Order {confirmedOrder.orderNumber} Confirmed
+                    Order {confirmedOrder.orderNumber} Placed
                   </div>
                   <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Thank you, {confirmedOrder.customerName}. Your order has been sent to{' '}
-                    <strong>{storefront.storeName}</strong> and is being prepared for{' '}
-                    {confirmedOrder.fulfillmentType === 'delivery' ? 'delivery' : 'store pickup'}.
+                    Thank you, {confirmedOrder.customerName}. Please transfer{' '}
+                    <strong className="font-mono text-slate-900 dark:text-slate-100">
+                      {formatCurrency(confirmedOrder.totalAmount, storefront.currency || '$')}
+                    </strong>{' '}
+                    to the company bank account below to complete your{' '}
+                    {confirmedOrder.fulfillmentType === 'delivery' ? 'delivery' : 'store pickup'} order.
                   </p>
                 </div>
+
+                {confirmedOrder.paymentMethod !== 'pickup_pay' && (
+                  <div className="rounded-xl border-2 border-teal-500/40 dark:border-teal-700/60 bg-teal-50/80 dark:bg-teal-950/40 p-4 text-xs space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-bold text-slate-900 dark:text-slate-100">
+                        <Landmark className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                        Company Account Details
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyAccountNumber()}
+                        className="inline-flex items-center gap-1 rounded-md border border-teal-200 dark:border-teal-800 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-900/40 cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3" />
+                        {copiedAccount ? 'Copied!' : 'Copy Account No.'}
+                      </button>
+                    </div>
+
+                    {usesDefaultBankAccount ? (
+                      <div className="grid grid-cols-1 gap-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3">
+                        <div className="flex justify-between gap-2 items-center">
+                          <span className="text-slate-500 dark:text-slate-400">Account Number</span>
+                          <span className="text-sm font-mono font-bold text-slate-900 dark:text-slate-100 select-all">
+                            {DEFAULT_BANK_ACCOUNT.accountNumber}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-2 items-center">
+                          <span className="text-slate-500 dark:text-slate-400">Bank Name</span>
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                            {DEFAULT_BANK_ACCOUNT.bankName}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-2 items-center">
+                          <span className="text-slate-500 dark:text-slate-400">Account Name</span>
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                            {DEFAULT_BANK_ACCOUNT.accountName}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-2 items-center pt-1.5 border-t border-slate-100 dark:border-slate-800">
+                          <span className="text-slate-500 dark:text-slate-400">Amount to Pay</span>
+                          <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                            {formatCurrency(confirmedOrder.totalAmount, storefront.currency || '$')}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-2 items-center">
+                          <span className="text-slate-500 dark:text-slate-400">Payment Reference</span>
+                          <span className="font-mono font-semibold text-teal-700 dark:text-teal-400">
+                            {confirmedOrder.orderNumber}
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                        {effectiveBankInstructions} (Amount:{' '}
+                        <strong className="font-mono">
+                          {formatCurrency(confirmedOrder.totalAmount, storefront.currency || '$')}
+                        </strong>{' '}
+                        · Reference: <strong className="font-mono">{confirmedOrder.orderNumber}</strong>)
+                      </p>
+                    )}
+
+                    <a
+                      href={buildWhatsAppChatUrl(
+                        `Hello ${headerTitle}, I just placed Order ${confirmedOrder.orderNumber} (${formatCurrency(confirmedOrder.totalAmount, storefront.currency || '$')}) via Bank Transfer to ${DEFAULT_BANK_ACCOUNT.bankName} (${DEFAULT_BANK_ACCOUNT.accountNumber} - ${DEFAULT_BANK_ACCOUNT.accountName}). Here is my proof of payment:`
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors"
+                    >
+                      <MessageCircle className="w-4 h-4" />
+                      Send Proof of Payment on WhatsApp ({STORE_WHATSAPP_NUMBER_DISPLAY})
+                      <ExternalLink className="w-3.5 h-3.5 opacity-80" />
+                    </a>
+                  </div>
+                )}
 
                 <div className="space-y-2 text-xs">
                   <div className="flex justify-between text-slate-500 dark:text-slate-400">
@@ -1095,24 +1290,25 @@ export const CustomerStorefrontPage: React.FC<CustomerStorefrontPageProps> = ({
                   <div className="flex justify-between text-slate-500 dark:text-slate-400">
                     <span>Payment Method</span>
                     <span className="font-medium text-slate-900 dark:text-slate-100">
-                      {confirmedOrder.paymentMethod === 'cod'
-                        ? 'Cash on Delivery'
-                        : confirmedOrder.paymentMethod === 'transfer'
-                          ? 'Bank Transfer'
-                          : 'Pay at Store Pickup'}
+                      {confirmedOrder.paymentMethod === 'pickup_pay'
+                        ? 'Pay at Store Pickup'
+                        : 'Bank Transfer'}
                     </span>
                   </div>
                 </div>
 
-                {confirmedOrder.paymentMethod === 'transfer' && storefront.bankTransferInstructions && (
-                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3.5 text-xs space-y-1">
-                    <p className="font-semibold text-slate-800 dark:text-slate-200">
-                      Bank Transfer Details
-                    </p>
-                    <p className="text-slate-600 dark:text-slate-400">
-                      {storefront.bankTransferInstructions} (Reference: {confirmedOrder.orderNumber})
-                    </p>
-                  </div>
+                {confirmedOrder.paymentMethod === 'pickup_pay' && (
+                  <a
+                    href={buildWhatsAppChatUrl(
+                      `Hello ${headerTitle}, I just placed Order ${confirmedOrder.orderNumber} (${formatCurrency(confirmedOrder.totalAmount, storefront.currency || '$')}) for store pickup.`
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 px-4 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/80 dark:hover:bg-emerald-950/50 transition-colors"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    Chat with Store on WhatsApp ({STORE_WHATSAPP_NUMBER_DISPLAY})
+                  </a>
                 )}
 
                 <div className="border-t border-slate-200 dark:border-slate-800 pt-4 space-y-2">
@@ -1224,7 +1420,7 @@ export const CustomerStorefrontPage: React.FC<CustomerStorefrontPageProps> = ({
                         type="button"
                         onClick={() => {
                           setFulfillmentType('delivery');
-                          if (paymentMethod === 'pickup_pay') setPaymentMethod('cod');
+                          setPaymentMethod('transfer');
                         }}
                         className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-md text-xs font-semibold cursor-pointer ${
                           fulfillmentType === 'delivery'
@@ -1239,7 +1435,6 @@ export const CustomerStorefrontPage: React.FC<CustomerStorefrontPageProps> = ({
                         type="button"
                         onClick={() => {
                           setFulfillmentType('pickup');
-                          setPaymentMethod('pickup_pay');
                         }}
                         className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-md text-xs font-semibold cursor-pointer ${
                           fulfillmentType === 'pickup'
@@ -1333,26 +1528,88 @@ export const CustomerStorefrontPage: React.FC<CustomerStorefrontPageProps> = ({
 
                     <div>
                       <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        Payment Option
+                        Payment Method
                       </label>
-                      <select
-                        value={paymentMethod}
-                        onChange={(e) => setPaymentMethod(e.target.value as OnlinePaymentMethod)}
-                        className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
-                      >
-                        {fulfillmentType === 'delivery' && (
-                          <option value="cod">Cash on Delivery</option>
-                        )}
-                        {fulfillmentType === 'pickup' && (
+                      {fulfillmentType === 'delivery' ? (
+                        <div className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-semibold text-slate-900 dark:text-slate-100 flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5">
+                            <Landmark className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                            Bank Transfer
+                          </span>
+                          <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                            Account shown on order placement
+                          </span>
+                        </div>
+                      ) : (
+                        <select
+                          value={paymentMethod}
+                          onChange={(e) => setPaymentMethod(e.target.value as OnlinePaymentMethod)}
+                          className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                        >
+                          <option value="transfer">Bank Transfer (Company Account)</option>
                           <option value="pickup_pay">Pay at Store Pickup</option>
-                        )}
-                        <option value="transfer">Bank Transfer</option>
-                      </select>
+                        </select>
+                      )}
                     </div>
 
-                    {paymentMethod === 'transfer' && storefront.bankTransferInstructions && (
-                      <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 text-[11px] text-slate-600 dark:text-slate-300">
-                        {storefront.bankTransferInstructions}
+                    {paymentMethod === 'transfer' && (
+                      <div className="rounded-xl border border-teal-200 dark:border-teal-900/60 bg-teal-50/60 dark:bg-teal-950/30 p-3.5 text-xs space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100">
+                            <Landmark className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                            Bank Transfer Account
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyAccountNumber()}
+                            className="inline-flex items-center gap-1 rounded-md border border-teal-200 dark:border-teal-800 bg-white dark:bg-slate-900 px-2 py-0.5 text-[11px] font-semibold text-teal-700 dark:text-teal-300 cursor-pointer"
+                          >
+                            <Copy className="w-3 h-3" />
+                            {copiedAccount ? 'Copied!' : 'Copy'}
+                          </button>
+                        </div>
+
+                        {usesDefaultBankAccount ? (
+                          <div className="space-y-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 text-[11px]">
+                            <div className="flex justify-between gap-2">
+                              <span className="text-slate-500 dark:text-slate-400">Account Number</span>
+                              <span className="font-mono font-bold text-slate-900 dark:text-slate-100 select-all">
+                                {DEFAULT_BANK_ACCOUNT.accountNumber}
+                              </span>
+                            </div>
+                            <div className="flex justify-between gap-2">
+                              <span className="text-slate-500 dark:text-slate-400">Bank Name</span>
+                              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                {DEFAULT_BANK_ACCOUNT.bankName}
+                              </span>
+                            </div>
+                            <div className="flex justify-between gap-2">
+                              <span className="text-slate-500 dark:text-slate-400">Account Name</span>
+                              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                {DEFAULT_BANK_ACCOUNT.accountName}
+                              </span>
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                            {effectiveBankInstructions}
+                          </p>
+                        )}
+
+                        <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                          After payment, send your transfer receipt on WhatsApp Live Chat (
+                          <a
+                            href={buildWhatsAppChatUrl(
+                              `Hello ${headerTitle}, I am making a bank transfer of ${formatCurrency(totalAmount, storefront.currency || '$')} to ${DEFAULT_BANK_ACCOUNT.bankName} (${DEFAULT_BANK_ACCOUNT.accountNumber}). Here is my proof of payment:`
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-semibold text-emerald-700 dark:text-emerald-400 underline underline-offset-2"
+                          >
+                            {STORE_WHATSAPP_NUMBER_DISPLAY}
+                          </a>
+                          ).
+                        </p>
                       </div>
                     )}
 
@@ -1424,6 +1681,131 @@ export const CustomerStorefrontPage: React.FC<CustomerStorefrontPageProps> = ({
           </div>
         </div>
       )}
+      {/* Floating WhatsApp Live Chat Widget */}
+      <div className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-40 flex flex-col items-end gap-3">
+        {whatsAppChatOpen && (
+          <div className="w-[calc(100vw-2rem)] sm:w-96 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
+            <div className="bg-emerald-700 text-white px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
+                  <MessageCircle className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold truncate">WhatsApp Live Chat</p>
+                  <p className="text-[11px] text-emerald-100 truncate">
+                    {STORE_WHATSAPP_NUMBER_DISPLAY} · Send Proof of Payment
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWhatsAppChatOpen(false)}
+                aria-label="Close WhatsApp live chat"
+                className="p-1 rounded-lg text-emerald-100 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3.5 text-xs">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
+                    Bank Transfer Details
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyAccountNumber()}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" />
+                    {copiedAccount ? 'Copied!' : 'Copy No.'}
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {usesDefaultBankAccount ? (
+                    <>
+                      <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                        {DEFAULT_BANK_ACCOUNT.accountNumber}
+                      </span>{' '}
+                      · {DEFAULT_BANK_ACCOUNT.bankName} · {DEFAULT_BANK_ACCOUNT.accountName}
+                    </>
+                  ) : (
+                    effectiveBankInstructions
+                  )}
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                  Quick message or attach payment receipt on WhatsApp:
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setWhatsAppMessage(
+                        confirmedOrder
+                          ? `Hello ${headerTitle}, I just paid for Order ${confirmedOrder.orderNumber} (${formatCurrency(confirmedOrder.totalAmount, storefront?.currency || '$')}) via Zenith Bank (1234567890). Sending my proof of payment now.`
+                          : `Hello ${headerTitle}, I just made a bank transfer to Zenith Bank (1234567890 - Benny Access). Sending my proof of payment now.`
+                      )
+                    }
+                    className="rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                  >
+                    Send Proof of Payment
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setWhatsAppMessage(
+                        `Hello ${headerTitle}, I have a question about an item or delivery.`
+                      )
+                    }
+                    className="rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                  >
+                    Order Inquiry
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <textarea
+                  rows={3}
+                  value={whatsAppMessage}
+                  onChange={(e) => setWhatsAppMessage(e.target.value)}
+                  placeholder="Type your order number or message (you can attach your transfer screenshot directly inside WhatsApp)..."
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/30"
+                />
+              </div>
+
+              <a
+                href={buildWhatsAppChatUrl(
+                  whatsAppMessage ||
+                    (confirmedOrder
+                      ? `Hello ${headerTitle}, sending proof of payment for Order ${confirmedOrder.orderNumber}.`
+                      : `Hello ${headerTitle}, I would like to send proof of payment / inquire about an order.`)
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors"
+              >
+                <Send className="w-3.5 h-3.5" />
+                Open WhatsApp Chat ({STORE_WHATSAPP_NUMBER_DISPLAY})
+              </a>
+            </div>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setWhatsAppChatOpen((prev) => !prev)}
+          aria-label="WhatsApp Live Chat"
+          className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-xs font-semibold text-white shadow-lg hover:bg-emerald-700 transition-colors cursor-pointer"
+        >
+          <MessageCircle className="w-4 h-4" />
+          <span>WhatsApp Live Chat</span>
+        </button>
+      </div>
     </div>
   );
 };

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { signOut, type User } from 'firebase/auth';
 import {
+  Bell,
   ExternalLink,
   LogOut,
   Moon,
@@ -11,22 +12,26 @@ import {
   SlidersHorizontal,
   Store as StoreIcon,
   Sun,
+  X,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import { InventoryView } from './InventoryView';
 import { OnlineStorePortalView } from './OnlineStorePortalView';
 import { TeamAndSecurityView } from './TeamAndSecurityView';
-import type {
-  Branch,
-  OnlineOrder,
-  Product,
-  Sale,
-  StaffInvite,
-  StaffMember,
-  Store,
-  StorefrontConfig,
-  UserPrivateSecurity,
-  UserRole,
+import {
+  formatCurrency,
+  formatTimestamp,
+  type Branch,
+  type OnlineOrder,
+  type Product,
+  type Sale,
+  type StaffInvite,
+  type StaffMember,
+  type Store,
+  type StorefrontConfig,
+  type StoreNotificationSettings,
+  type UserPrivateSecurity,
+  type UserRole,
 } from '../types';
 
 interface AdminPortalViewProps {
@@ -37,6 +42,11 @@ interface AdminPortalViewProps {
   inventoryReady?: boolean;
   storefront: StorefrontConfig | null;
   onlineOrders: OnlineOrder[];
+  notificationSettings?: StoreNotificationSettings | null;
+  unseenOrderIds?: string[];
+  latestOrderBanner?: OnlineOrder | null;
+  onDismissOrderBanner?: () => void;
+  onMarkOrdersSeen?: () => void;
   staff: StaffMember[];
   invites: StaffInvite[];
   user: User;
@@ -60,6 +70,11 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   inventoryReady = true,
   storefront,
   onlineOrders,
+  notificationSettings = null,
+  unseenOrderIds = [],
+  latestOrderBanner = null,
+  onDismissOrderBanner,
+  onMarkOrdersSeen,
   staff,
   invites,
   user,
@@ -75,6 +90,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   onOfflineQueued,
 }) => {
   const [adminSection, setAdminSection] = useState<'storefront' | 'inventory' | 'team'>('storefront');
+  const [notifMenuOpen, setNotifMenuOpen] = useState(false);
 
   if (role === 'cashier') {
     return (
@@ -153,6 +169,84 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setNotifMenuOpen((prev) => !prev)}
+                aria-label="Order notifications"
+                className="relative inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-2 text-xs font-semibold text-slate-100 hover:bg-slate-700 transition-colors cursor-pointer"
+              >
+                <Bell className={`w-3.5 h-3.5 ${unseenOrderIds.length > 0 ? 'text-emerald-400' : 'text-slate-300'}`} />
+                <span className="font-mono tabular-nums">
+                  {unseenOrderIds.length > 0 ? unseenOrderIds.length : activeOrdersCount}
+                </span>
+              </button>
+
+              {notifMenuOpen && (
+                <div className="absolute right-0 mt-2 w-80 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-2xl z-50 overflow-hidden">
+                  <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold">
+                      Online Orders ({onlineOrders.length})
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {unseenOrderIds.length > 0 && onMarkOrdersSeen && (
+                        <button
+                          type="button"
+                          onClick={() => onMarkOrdersSeen()}
+                          className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                        >
+                          Mark seen
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setNotifMenuOpen(false)}
+                        className="p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                        aria-label="Close notifications"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                    {onlineOrders.length === 0 ? (
+                      <p className="p-4 text-xs text-slate-500 dark:text-slate-400 text-center">
+                        No online orders yet. New customer orders appear here instantly.
+                      </p>
+                    ) : (
+                      onlineOrders.slice(0, 6).map((ord) => (
+                        <button
+                          key={ord.id}
+                          type="button"
+                          onClick={() => {
+                            setAdminSection('storefront');
+                            setNotifMenuOpen(false);
+                            onMarkOrdersSeen?.();
+                          }}
+                          className="w-full text-left px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors cursor-pointer space-y-0.5"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                              {ord.orderNumber}
+                            </span>
+                            <span className="font-mono font-semibold text-teal-700 dark:text-teal-400">
+                              {formatCurrency(ord.totalAmount, activeStore.currency || '$')}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                            {ord.customerName} · {ord.customerPhone}
+                          </p>
+                          <p className="text-[10px] text-slate-400 capitalize">
+                            {ord.status} · {formatTimestamp(ord.createdAt)}
+                          </p>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={onGoToOnlineStore}
@@ -254,6 +348,44 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
         </div>
       </div>
 
+      {/* Live New Order Alert Banner */}
+      {latestOrderBanner && (
+        <div className="bg-emerald-700 text-white px-4 lg:px-8 py-3 border-b border-emerald-800">
+          <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Bell className="w-4 h-4 shrink-0 animate-bounce" />
+              <span className="font-semibold">
+                New Order Received: {latestOrderBanner.orderNumber} ·{' '}
+                {formatCurrency(latestOrderBanner.totalAmount, activeStore.currency || '$')} from{' '}
+                {latestOrderBanner.customerName} ({latestOrderBanner.customerPhone})
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminSection('storefront');
+                  onMarkOrdersSeen?.();
+                }}
+                className="rounded-md bg-white text-emerald-800 px-3 py-1 font-semibold hover:bg-emerald-50 cursor-pointer"
+              >
+                View Order
+              </button>
+              {onDismissOrderBanner && (
+                <button
+                  type="button"
+                  onClick={onDismissOrderBanner}
+                  className="p-1 rounded hover:bg-white/10 cursor-pointer"
+                  aria-label="Dismiss new order alert"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Active Admin Content */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto p-4 lg:p-8">
         {adminSection === 'storefront' && (
@@ -264,6 +396,9 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
             inventoryReady={inventoryReady}
             storefront={storefront}
             onlineOrders={onlineOrders}
+            notificationSettings={notificationSettings}
+            unseenOrderIds={unseenOrderIds}
+            onMarkOrdersSeen={onMarkOrdersSeen}
             user={user}
             onOpenLivePreview={onOpenStorePreview}
             onOrderFulfilled={onOrderFulfilled}

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
   collection,
@@ -66,6 +66,11 @@ import {
   OperationType,
   usingDefaultFirebaseEnvVars,
 } from './lib/firebase';
+import {
+  dispatchOrderEmailAlert,
+  playOrderAlertChime,
+  sendNewOrderPushNotification,
+} from './lib/notifications';
 import { hashStaffEmail } from './lib/staffAuth';
 import {
   ensureUserDocuments,
@@ -88,6 +93,7 @@ import {
   type StockMovement,
   type Store,
   type StorefrontConfig,
+  type StoreNotificationSettings,
   type UserPrivateSecurity,
   type UserPublicProfile,
   type UserRole,
@@ -151,6 +157,16 @@ function WorkspaceApp() {
   const [storeInvites, setStoreInvites] = useState<StaffInvite[]>([]);
   const [storefront, setStorefront] = useState<StorefrontConfig | null>(null);
   const [onlineOrders, setOnlineOrders] = useState<OnlineOrder[]>([]);
+  const [notificationSettings, setNotificationSettings] = useState<StoreNotificationSettings | null>(null);
+  const [unseenOrderIds, setUnseenOrderIds] = useState<string[]>([]);
+  const [latestOrderBanner, setLatestOrderBanner] = useState<OnlineOrder | null>(null);
+
+  const seenOrderIdsRef = useRef<Set<string>>(new Set());
+  const ordersInitializedStoreRef = useRef<string | null>(null);
+  const notificationSettingsRef = useRef<StoreNotificationSettings | null>(null);
+  const currentRoleRef = useRef<UserRole>('cashier');
+  const activeStoreRef = useRef<Store | null>(null);
+  const userRef = useRef<User | null>(null);
 
   const [initialRoute] = useState(readInitialRoute);
   const [activePortal, setActivePortal] = useState<AppPortal>(initialRoute.portal);
@@ -500,8 +516,18 @@ function WorkspaceApp() {
       (err) => reportAsyncFirestoreError(err, OperationType.GET, `storefronts/${sid}`)
     );
 
+    const onlineOrdersQuery =
+      activeStore.ownerId === uid
+        ? query(collection(db, 'stores', sid, 'onlineOrders'), where('ownerId', '==', uid))
+        : query(collection(db, 'stores', sid, 'onlineOrders'), where('memberUids', 'array-contains', uid));
+
+    seenOrderIdsRef.current = new Set();
+    ordersInitializedStoreRef.current = null;
+    setUnseenOrderIds([]);
+    setLatestOrderBanner(null);
+
     const unsubOnlineOrders = onSnapshot(
-      query(collection(db, 'stores', sid, 'onlineOrders'), where('memberUids', 'array-contains', uid)),
+      onlineOrdersQuery,
       (snap) => {
         const list = snap.docs.map((d) => d.data() as OnlineOrder);
         list.sort((a, b) => {
@@ -510,6 +536,54 @@ function WorkspaceApp() {
           return tb - ta;
         });
         setOnlineOrders(list);
+
+        if (ordersInitializedStoreRef.current !== sid) {
+          seenOrderIdsRef.current = new Set(list.map((o) => o.id));
+          ordersInitializedStoreRef.current = sid;
+          return;
+        }
+
+        const newlyArrived = list.filter(
+          (o) => !seenOrderIdsRef.current.has(o.id) && o.status === 'pending'
+        );
+        list.forEach((o) => seenOrderIdsRef.current.add(o.id));
+
+        if (newlyArrived.length > 0 && currentRoleRef.current !== 'cashier') {
+          const newest = newlyArrived[0];
+          setLatestOrderBanner(newest);
+          setUnseenOrderIds((prev) => Array.from(new Set([...newlyArrived.map((o) => o.id), ...prev])));
+
+          const notifCfg = notificationSettingsRef.current;
+          const storeObj = activeStoreRef.current;
+          const currentUser = userRef.current;
+
+          if (notifCfg?.pushAlertsEnabled ?? true) {
+            void sendNewOrderPushNotification(
+              newest,
+              storeObj?.name || 'LedgerCart Store',
+              storeObj?.currency || '$'
+            );
+          }
+          if (notifCfg?.soundAlertsEnabled ?? true) {
+            playOrderAlertChime();
+          }
+          if ((notifCfg?.emailAlertsEnabled ?? true) && storeObj && currentUser) {
+            const recipientEmail = notifCfg?.adminAlertEmail?.trim() || currentUser.email || '';
+            if (recipientEmail) {
+              for (const ord of newlyArrived) {
+                void dispatchOrderEmailAlert({
+                  mode: 'admin_resend',
+                  storeId: storeObj.id,
+                  storeName: storeObj.name,
+                  currency: storeObj.currency || '$',
+                  order: ord,
+                  recipientEmail,
+                  user: currentUser,
+                });
+              }
+            }
+          }
+        }
       },
       (err) => reportAsyncFirestoreError(err, OperationType.LIST, `stores/${sid}/onlineOrders`)
     );
@@ -578,6 +652,39 @@ function WorkspaceApp() {
     }
     return 'cashier';
   }, [user, activeStore, currentStaffRecord, staffDirEntry]);
+
+  useEffect(() => {
+    notificationSettingsRef.current = notificationSettings;
+  }, [notificationSettings]);
+
+  useEffect(() => {
+    currentRoleRef.current = currentRole;
+  }, [currentRole]);
+
+  useEffect(() => {
+    activeStoreRef.current = activeStore;
+  }, [activeStore]);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  useEffect(() => {
+    if (!securityLoaded || !user || !activeStore || mfaRequired || currentRole === 'cashier') {
+      setNotificationSettings(null);
+      return;
+    }
+    const unsub = onSnapshot(
+      doc(db, 'stores', activeStore.id, 'settings', 'notifications'),
+      (snap) => {
+        setNotificationSettings(snap.exists() ? (snap.data() as StoreNotificationSettings) : null);
+      },
+      () => {
+        setNotificationSettings(null);
+      }
+    );
+    return () => unsub();
+  }, [securityLoaded, user, activeStore, mfaRequired, currentRole]);
 
   const isMemberRevoked = Boolean(
     activeStore &&
@@ -789,6 +896,14 @@ function WorkspaceApp() {
           inventoryReady={branchesLoaded && productsLoaded}
           storefront={storefront}
           onlineOrders={onlineOrders}
+          notificationSettings={notificationSettings}
+          unseenOrderIds={unseenOrderIds}
+          latestOrderBanner={latestOrderBanner}
+          onDismissOrderBanner={() => setLatestOrderBanner(null)}
+          onMarkOrdersSeen={() => {
+            setUnseenOrderIds([]);
+            setLatestOrderBanner(null);
+          }}
           staff={staff}
           invites={storeInvites}
           user={user}
@@ -1100,6 +1215,35 @@ function WorkspaceApp() {
             </button>
           </div>
         </header>
+
+        {/* Live New Online Order Alert Banner in LedgerCart Portal (Owner/Manager) */}
+        {currentRole !== 'cashier' && latestOrderBanner && (
+          <div className="bg-emerald-700 text-white px-4 lg:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Bell className="w-4 h-4 shrink-0 animate-bounce" />
+              <span className="font-semibold">
+                New Online Order {latestOrderBanner.orderNumber} from {latestOrderBanner.customerName} ({latestOrderBanner.customerPhone})
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => navigateToPortal('admin')}
+                className="rounded-md bg-white text-emerald-800 px-3 py-1 font-semibold hover:bg-emerald-50 cursor-pointer"
+              >
+                View in Admin Portal
+              </button>
+              <button
+                type="button"
+                onClick={() => setLatestOrderBanner(null)}
+                className="p-1 rounded hover:bg-white/10 cursor-pointer"
+                aria-label="Dismiss order alert"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Active View Viewport */}
         <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">

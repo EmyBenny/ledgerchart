@@ -47,6 +47,9 @@ export const LIMITS = {
   EMAIL_MAX: 254,
   MAX_SALE_ITEMS: 100,
   MAX_MEMBERS: 20,
+  HERO_CTA_MAX: 40,
+  HERO_IMAGES_MAX: 5,
+  HERO_IMAGE_MAX_LEN: 160000,
 } as const;
 
 export interface UserPublicProfile {
@@ -259,6 +262,8 @@ export interface StorefrontConfig {
   tagline: string;
   heroHeadline: string;
   heroSubtitle: string;
+  heroCtaText?: string;
+  heroImages?: string[];
   currency: string;
   taxRate: number;
   deliveryFee: number;
@@ -332,6 +337,18 @@ export interface OnlineOrder {
   saleId: string;
   receiptNumber: string;
   orderDate: string;
+  createdAt?: Timestamp | unknown;
+  updatedAt?: Timestamp | unknown;
+}
+
+export interface StoreNotificationSettings {
+  id: string;
+  storeId: string;
+  ownerId: string;
+  adminAlertEmail: string;
+  emailAlertsEnabled: boolean;
+  pushAlertsEnabled: boolean;
+  soundAlertsEnabled: boolean;
   createdAt?: Timestamp | unknown;
   updatedAt?: Timestamp | unknown;
 }

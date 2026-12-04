@@ -313,7 +313,7 @@ service cloud.firestore {
 
     function isValidStorefront(data) {
       return data.keys().hasAll(['id', 'storeId', 'ownerId', 'memberUids', 'storeName', 'tagline', 'heroHeadline', 'heroSubtitle', 'currency', 'taxRate', 'deliveryFee', 'freeDeliveryThreshold', 'pickupEnabled', 'deliveryEnabled', 'bankTransferInstructions', 'featuredBranchId', 'isPublished', 'pickupBranches', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'storeId', 'ownerId', 'memberUids', 'storeName', 'tagline', 'heroHeadline', 'heroSubtitle', 'currency', 'taxRate', 'deliveryFee', 'freeDeliveryThreshold', 'pickupEnabled', 'deliveryEnabled', 'bankTransferInstructions', 'featuredBranchId', 'isPublished', 'pickupBranches', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'storeId', 'ownerId', 'memberUids', 'storeName', 'tagline', 'heroHeadline', 'heroSubtitle', 'heroCtaText', 'heroImages', 'currency', 'taxRate', 'deliveryFee', 'freeDeliveryThreshold', 'pickupEnabled', 'deliveryEnabled', 'bankTransferInstructions', 'featuredBranchId', 'isPublished', 'pickupBranches', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) &&
         isValidId(data.storeId) &&
         isValidId(data.ownerId) &&
@@ -322,6 +322,8 @@ service cloud.firestore {
         data.tagline is string && data.tagline.size() <= 180 &&
         data.heroHeadline is string && data.heroHeadline.size() >= 1 && data.heroHeadline.size() <= 160 &&
         data.heroSubtitle is string && data.heroSubtitle.size() <= 320 &&
+        (!('heroCtaText' in data) || (data.heroCtaText is string && data.heroCtaText.size() <= 40)) &&
+        (!('heroImages' in data) || (data.heroImages is list && data.heroImages.size() <= 5 && (data.heroImages.size() == 0 || (data.heroImages[0] is string && data.heroImages[0].size() <= 160000)))) &&
         data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 10 &&
         data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 50 &&
         data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 100000 &&
@@ -386,6 +388,20 @@ service cloud.firestore {
         data.saleId is string && data.saleId.size() <= 128 &&
         data.receiptNumber is string && data.receiptNumber.size() <= 64 &&
         isValidDateString(data.orderDate) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStoreNotificationSettings(data) {
+      return data.keys().hasAll(['id', 'storeId', 'ownerId', 'adminAlertEmail', 'emailAlertsEnabled', 'pushAlertsEnabled', 'soundAlertsEnabled', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'storeId', 'ownerId', 'adminAlertEmail', 'emailAlertsEnabled', 'pushAlertsEnabled', 'soundAlertsEnabled', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.storeId) &&
+        isValidId(data.ownerId) &&
+        data.adminAlertEmail is string && data.adminAlertEmail.size() <= 254 &&
+        data.emailAlertsEnabled is bool &&
+        data.pushAlertsEnabled is bool &&
+        data.soundAlertsEnabled is bool &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -832,6 +848,34 @@ service cloud.firestore {
           );
         allow delete: if false;
       }
+
+      // Private Store Admin Notification Settings (Strictly Manager/Owner PII protected)
+      match /settings/{settingId} {
+        allow get: if isSignedIn() && isValidId(storeId) && isValidId(settingId) && (
+          isManagerOrOwner(storeId) || isAdmin()
+        );
+        allow list: if false;
+        allow create: if isSignedIn() && isValidId(storeId) && isValidId(settingId) &&
+          isValidStoreNotificationSettings(incoming()) &&
+          incoming().id == settingId &&
+          incoming().storeId == storeId &&
+          (isManagerOrOwner(storeId) || isAdmin()) &&
+          incoming().ownerId == getStore(storeId).ownerId &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isSignedIn() && isValidId(storeId) && isValidId(settingId) &&
+          isValidStoreNotificationSettings(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().storeId == existing().storeId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (isManagerOrOwner(storeId) || isAdmin()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'adminAlertEmail', 'emailAlertsEnabled', 'pushAlertsEnabled', 'soundAlertsEnabled', 'updatedAt'
+          ]);
+        allow delete: if false;
+      }
     }
 
     // Public E-Commerce Storefronts (Zero PII)
@@ -864,10 +908,10 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (isManagerOrOwner(storeId) || isAdmin()) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'storeName', 'tagline', 'heroHeadline', 'heroSubtitle', 'currency',
-          'taxRate', 'deliveryFee', 'freeDeliveryThreshold', 'pickupEnabled',
-          'deliveryEnabled', 'bankTransferInstructions', 'featuredBranchId',
-          'isPublished', 'pickupBranches', 'memberUids', 'updatedAt'
+          'storeName', 'tagline', 'heroHeadline', 'heroSubtitle', 'heroCtaText',
+          'heroImages', 'currency', 'taxRate', 'deliveryFee', 'freeDeliveryThreshold',
+          'pickupEnabled', 'deliveryEnabled', 'bankTransferInstructions',
+          'featuredBranchId', 'isPublished', 'pickupBranches', 'memberUids', 'updatedAt'
         ]);
       allow delete: if false;
 

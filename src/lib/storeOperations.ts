@@ -13,14 +13,19 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
-import { sendLowStockPushNotification } from './notifications';
+import { dispatchOrderEmailAlert, sendLowStockPushNotification } from './notifications';
 import {
   hashStaffEmail,
   hashStaffNameAnswer,
   normalizeStaffEmail,
   provisionStaffAuthAccount,
 } from './staffAuth';
-import { resolveProductImage } from './storefrontMedia';
+import {
+  DEFAULT_BANK_TRANSFER_INSTRUCTIONS,
+  resolveProductImage,
+  sanitizeHeroImages,
+  STOREFRONT_HERO_IMAGE,
+} from './storefrontMedia';
 import {
   clampStr,
   createSafeId,
@@ -41,6 +46,7 @@ import {
   type StorefrontConfig,
   type StorefrontPickupBranch,
   type StorefrontProduct,
+  type StoreNotificationSettings,
   type UserPrivateSecurity,
   type UserPublicProfile,
 } from '../types';
@@ -75,13 +81,15 @@ async function ensureDefaultStorefrontBestEffort(
       heroHeadline: clampStr(`Shop fresh everyday essentials from ${store.name}`, 160),
       heroSubtitle:
         'Browse live branch stock online, order in seconds, and choose doorstep delivery or same-day store pickup.',
+      heroCtaText: 'Browse Catalog',
+      heroImages: [STOREFRONT_HERO_IMAGE],
       currency: clampStr(store.currency || '$', LIMITS.CURRENCY_MAX),
       taxRate: Math.max(0, Math.min(50, Number(store.taxRate) || 0)),
       deliveryFee: 5,
       freeDeliveryThreshold: 50,
       pickupEnabled: true,
       deliveryEnabled: true,
-      bankTransferInstructions: '',
+      bankTransferInstructions: DEFAULT_BANK_TRANSFER_INSTRUCTIONS,
       featuredBranchId: 'all',
       isPublished: true,
       pickupBranches,
@@ -1830,6 +1838,82 @@ export async function seedStarterSupermarketCatalog(
   }
 }
 
+export async function saveStorefrontHeroSettings(
+  store: Store,
+  branches: Branch[],
+  existingStorefront: StorefrontConfig | null,
+  params: {
+    tagline: string;
+    heroHeadline: string;
+    heroSubtitle: string;
+    heroCtaText: string;
+    heroImages: string[];
+  }
+): Promise<void> {
+  const sfRef = doc(db, 'storefronts', store.id);
+  const safeImages = sanitizeHeroImages(params.heroImages);
+  const safeHeadline = clampStr(
+    params.heroHeadline || `Shop fresh everyday essentials from ${store.name}`,
+    160
+  );
+  const safeTagline = clampStr(params.tagline, 180);
+  const safeSubtitle = clampStr(params.heroSubtitle, 320);
+  const safeCta = clampStr(params.heroCtaText || 'Browse Catalog', LIMITS.HERO_CTA_MAX);
+
+  try {
+    if (existingStorefront) {
+      await updateDoc(sfRef, {
+        tagline: safeTagline,
+        heroHeadline: safeHeadline,
+        heroSubtitle: safeSubtitle,
+        heroCtaText: safeCta,
+        heroImages: safeImages,
+        memberUids: store.memberUids.slice(0, LIMITS.MAX_MEMBERS),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const pickupBranches: StorefrontPickupBranch[] = branches
+        .filter((b) => b.status === 'active')
+        .slice(0, LIMITS.MAX_MEMBERS)
+        .map((b) => ({
+          id: b.id,
+          name: clampStr(b.name, LIMITS.NAME_MAX),
+          code: clampStr(b.code, LIMITS.CODE_MAX),
+          address: clampStr(b.address, LIMITS.ADDRESS_MAX),
+          phone: clampStr(b.phone, LIMITS.PHONE_MAX),
+        }));
+
+      const sfPayload: StorefrontConfig = {
+        id: store.id,
+        storeId: store.id,
+        ownerId: store.ownerId,
+        memberUids: store.memberUids.slice(0, LIMITS.MAX_MEMBERS),
+        storeName: clampStr(store.name || 'My Store', LIMITS.NAME_MAX),
+        tagline: safeTagline,
+        heroHeadline: safeHeadline,
+        heroSubtitle: safeSubtitle,
+        heroCtaText: safeCta,
+        heroImages: safeImages,
+        currency: clampStr(store.currency || '$', LIMITS.CURRENCY_MAX),
+        taxRate: Math.max(0, Math.min(50, Number(store.taxRate) || 0)),
+        deliveryFee: 5,
+        freeDeliveryThreshold: 50,
+        pickupEnabled: true,
+        deliveryEnabled: true,
+        bankTransferInstructions: DEFAULT_BANK_TRANSFER_INSTRUCTIONS,
+        featuredBranchId: 'all',
+        isPublished: true,
+        pickupBranches,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(sfRef, sfPayload);
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `storefronts/${store.id}`);
+  }
+}
+
 export async function saveStorefrontAndSyncCatalog(
   store: Store,
   branches: Branch[],
@@ -1840,6 +1924,8 @@ export async function saveStorefrontAndSyncCatalog(
     tagline: string;
     heroHeadline: string;
     heroSubtitle: string;
+    heroCtaText?: string;
+    heroImages?: string[];
     deliveryFee: number;
     freeDeliveryThreshold: number;
     pickupEnabled: boolean;
@@ -1862,6 +1948,16 @@ export async function saveStorefrontAndSyncCatalog(
       phone: clampStr(b.phone, LIMITS.PHONE_MAX),
     }));
 
+  const safeImages = sanitizeHeroImages(
+    params.heroImages !== undefined ? params.heroImages : existingStorefront?.heroImages
+  );
+  const safeCta = clampStr(
+    params.heroCtaText !== undefined
+      ? params.heroCtaText || 'Browse Catalog'
+      : existingStorefront?.heroCtaText || 'Browse Catalog',
+    LIMITS.HERO_CTA_MAX
+  );
+
   const sfPayload: Omit<StorefrontConfig, 'createdAt' | 'updatedAt'> & {
     createdAt?: unknown;
     updatedAt: unknown;
@@ -1874,6 +1970,8 @@ export async function saveStorefrontAndSyncCatalog(
     tagline: clampStr(params.tagline, 180),
     heroHeadline: clampStr(params.heroHeadline || `Shop fresh everyday essentials from ${store.name}`, 160),
     heroSubtitle: clampStr(params.heroSubtitle, 320),
+    heroCtaText: safeCta,
+    heroImages: safeImages,
     currency: clampStr(store.currency || '$', LIMITS.CURRENCY_MAX),
     taxRate: Math.max(0, Math.min(50, Number(store.taxRate) || 0)),
     deliveryFee: Math.max(0, Math.min(100000, Number(params.deliveryFee) || 0)),
@@ -1894,6 +1992,8 @@ export async function saveStorefrontAndSyncCatalog(
         tagline: sfPayload.tagline,
         heroHeadline: sfPayload.heroHeadline,
         heroSubtitle: sfPayload.heroSubtitle,
+        heroCtaText: sfPayload.heroCtaText,
+        heroImages: sfPayload.heroImages,
         currency: sfPayload.currency,
         taxRate: sfPayload.taxRate,
         deliveryFee: sfPayload.deliveryFee,
@@ -2115,11 +2215,62 @@ export async function submitOnlineOrder(
     handleFirestoreError(err, OperationType.CREATE, `stores/${storefront.storeId}/onlineOrders/${orderId}`);
   }
 
-  return {
+  const createdOrder: OnlineOrder = {
     ...payload,
     createdAt: new Date(),
     updatedAt: new Date(),
   };
+
+  // Best-effort instant server email / webhook alert for the store admin
+  void dispatchOrderEmailAlert({
+    mode: 'checkout',
+    storeId: storefront.storeId,
+    storeName: storefront.storeName,
+    currency: storefront.currency || '$',
+    order: createdOrder,
+  });
+
+  return createdOrder;
+}
+
+export async function saveStoreNotificationSettings(
+  store: Store,
+  params: {
+    adminAlertEmail: string;
+    emailAlertsEnabled: boolean;
+    pushAlertsEnabled: boolean;
+    soundAlertsEnabled: boolean;
+  }
+): Promise<void> {
+  const ref = doc(db, 'stores', store.id, 'settings', 'notifications');
+  try {
+    const existing = await getDoc(ref);
+    const cleanEmail = clampStr(params.adminAlertEmail.toLowerCase(), LIMITS.EMAIL_MAX);
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        adminAlertEmail: cleanEmail,
+        emailAlertsEnabled: Boolean(params.emailAlertsEnabled),
+        pushAlertsEnabled: Boolean(params.pushAlertsEnabled),
+        soundAlertsEnabled: Boolean(params.soundAlertsEnabled),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const docPayload: StoreNotificationSettings = {
+        id: 'notifications',
+        storeId: store.id,
+        ownerId: store.ownerId,
+        adminAlertEmail: cleanEmail,
+        emailAlertsEnabled: Boolean(params.emailAlertsEnabled),
+        pushAlertsEnabled: Boolean(params.pushAlertsEnabled),
+        soundAlertsEnabled: Boolean(params.soundAlertsEnabled),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(ref, docPayload);
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `stores/${store.id}/settings/notifications`);
+  }
 }
 
 export async function updateOnlineOrderStatus(
